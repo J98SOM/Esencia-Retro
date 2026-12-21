@@ -6,6 +6,8 @@ use App\Models\AperturaCaja;
 use App\Models\Factura;
 use App\Models\Mesa;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 
@@ -19,14 +21,23 @@ use Illuminate\Support\Facades\Gate;
  *   El historial completo de ventas pagadas es información financiera general.
  * - Sin "mesas.administrativas": nunca facturas de mesas administrativas.
  *
- * Modificación:
- * - Una factura ya pagada solo la modifica quien tenga "facturas.modificar_pagadas".
+ * Cobro normal (checkout de mesa y Caja POS, web y API):
+ * - Una factura ya pagada NUNCA se vuelve a cobrar, para ningún rol (incluido
+ *   el administrador). Ver puedeCobrar() y respuestaYaCobrada().
+ *
+ * Rectificación administrativa (distinta del cobro):
+ * - Corregir una factura ya pagada (p. ej. sus ítems) queda reservado a
+ *   "facturas.modificar_pagadas" (solo administración). Ver puedeModificar().
+ *   Un sistema formal de devoluciones o anulaciones aún no existe.
  */
 final class AccesoFacturas
 {
     public const ESTADOS_PAGADA = ['pagado', 'pagada'];
 
     public const MENSAJE_PAGADA = 'La factura ya está pagada y no se puede modificar.';
+
+    public const MENSAJE_YA_COBRADA = 'La factura ya está pagada y no se puede volver a cobrar. '
+        .'Cualquier corrección debe hacerse mediante una rectificación administrativa.';
 
     public static function posVisibles(): Builder
     {
@@ -55,7 +66,30 @@ final class AccesoFacturas
             && in_array(strtolower(trim((string) $factura->estatus)), self::ESTADOS_PAGADA, true);
     }
 
-    /** ¿Puede el usuario actual modificar (o eliminar ítems de) esta factura? */
+    /**
+     * Cobro normal: solo se cobran facturas pendientes, sin excepción por rol.
+     * Debe evaluarse sobre la fila bloqueada (lockForUpdate) dentro de la
+     * transacción del cobro para evitar dobles cobros simultáneos.
+     */
+    public static function puedeCobrar(?Factura $factura): bool
+    {
+        return $factura !== null && ! self::estaPagada($factura);
+    }
+
+    /** Respuesta uniforme al intentar cobrar una factura ya pagada (409). */
+    public static function respuestaYaCobrada(Request $request): Response
+    {
+        if ($request->expectsJson() || $request->ajax() || $request->is('api/*')) {
+            return response()->json(['success' => false, 'message' => self::MENSAJE_YA_COBRADA], 409);
+        }
+
+        return redirect()->route('admin.mesas')->with('acceso_denegado', self::MENSAJE_YA_COBRADA);
+    }
+
+    /**
+     * Rectificación administrativa: ¿puede el usuario actual modificar (o
+     * eliminar ítems de) esta factura? Las pagadas solo con permiso expreso.
+     */
     public static function puedeModificar(?Factura $factura): bool
     {
         return ! self::estaPagada($factura) || Gate::allows('facturas.modificar_pagadas');

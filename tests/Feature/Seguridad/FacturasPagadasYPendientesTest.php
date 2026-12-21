@@ -110,9 +110,8 @@ class FacturasPagadasYPendientesTest extends TestCase
             'items' => [], 'medio_pago' => 'efectivo',
         ]]);
 
-        // La autorización lo permite (no 403). La respuesta es 500 por un error preexistente en
-        // Production (CajaController usa route('alquiler.list') tras el commit; pendiente aparte).
-        $this->assertNotSame(403, $respuesta->status());
+        $respuesta->assertOk()->assertJson(['factura_id' => $pendiente->id]);
+        $this->assertDatabaseHas('facturas', ['id' => $pendiente->id, 'estatus' => 'pagada']);
     }
 
     public function test_cocina_no_vuelve_a_cobrar_una_factura_pagada(): void
@@ -123,8 +122,9 @@ class FacturasPagadasYPendientesTest extends TestCase
         $antes = $this->snapshot($factura);
 
         $this->actingAs($this->cocina());
-        $this->assertDenegadoWeb($this->post("/admin/mesas/{$mesa->id}/checkout/pay", ['monto_efectivo' => 50000]));
-        $this->postJson("/admin/mesas/{$mesa->id}/checkout/pay", ['monto_efectivo' => 50000])->assertForbidden();
+        $this->post("/admin/mesas/{$mesa->id}/checkout/pay", ['monto_efectivo' => 50000])
+            ->assertRedirect(route('admin.mesas'))->assertSessionHas('acceso_denegado');
+        $this->postJson("/admin/mesas/{$mesa->id}/checkout/pay", ['monto_efectivo' => 50000])->assertStatus(409);
 
         $this->assertSame($antes, $this->snapshot($factura));
     }
@@ -159,10 +159,10 @@ class FacturasPagadasYPendientesTest extends TestCase
         $this->getJson("/api/caja/{$factura->id}")->assertOk(); // puede consultarla y reimprimirla
         $this->putJson("/api/caja/{$factura->id}", ['invoice' => [
             'factura_id' => $factura->id, 'total' => 1, 'items' => [],
-        ]])->assertForbidden();
+        ]])->assertStatus(409);
         $this->postJson('/api/caja', ['invoice' => [
             'factura_id' => $factura->id, 'tipo' => 'pos', 'total' => 1, 'items' => [],
-        ]])->assertForbidden();
+        ]])->assertStatus(409);
         $this->deleteJson("/api/caja/{$factura->id}")->assertForbidden();
 
         $this->assertSame($antes, $this->snapshot($factura));

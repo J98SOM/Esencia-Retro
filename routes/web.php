@@ -687,69 +687,80 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $mesa = App\Models\Mesa::findOrFail($id);
         if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
         $factura = $mesa->latestFactura;
-        // Una factura ya pagada no se vuelve a cobrar ni se modifica sin permiso
-        if (! AccesoFacturas::puedeModificar($factura)) {
-            return AutorizarPermiso::denegar(request(), AccesoFacturas::MENSAJE_PAGADA);
-        }
-        
+
+        // Cobro normal: una factura ya pagada nunca se vuelve a cobrar, para ningún
+        // rol. Se comprueba sobre la fila bloqueada dentro de la transacción para
+        // impedir también dobles cobros simultáneos (doble clic o reintentos).
+        $yaCobrada = false;
         if ($factura) {
-            // Update total without service fee
-            $subtotal = $mesa->es_admin ? 0 : $factura->monto_total;
-            $servicio = 0;
-            $total = $subtotal;
-
-            $efectivo = (float) $request->input('monto_efectivo', 0);
-            $tarjeta = (float) $request->input('monto_tarjeta', 0);
-            $qr = (float) $request->input('monto_qr', 0);
-            $recibido = $efectivo + $tarjeta + $qr;
-            
-            $cambio = max(0, $recibido - $total);
-
-            $factura->monto_total = $total;
-            $factura->cambio = $mesa->es_admin ? 0 : $cambio;
-            $factura->estatus = 'pagado';
-            $factura->save();
-
-            // Marcar todos los productos como entregados
-            foreach ($factura->productos as $pxf) {
-                $tracking = $pxf->estatusTracking;
-                if (!$tracking) {
-                    $tracking = new \App\Models\EstatusXFactura();
-                    $tracking->productosxfactura_id = $pxf->id;
+            DB::transaction(function () use (&$factura, &$yaCobrada, $mesa, $request) {
+                $factura = Factura::whereKey($factura->id)->lockForUpdate()->first();
+                if (! AccesoFacturas::puedeCobrar($factura)) {
+                    $yaCobrada = true;
+                    return;
                 }
-                $tracking->estatus = 'entregado';
-                $tracking->save();
-            }
+                // Update total without service fee
+                $subtotal = $mesa->es_admin ? 0 : $factura->monto_total;
+                $servicio = 0;
+                $total = $subtotal;
 
-            if ($efectivo > 0) {
-                \Illuminate\Support\Facades\DB::table('metodos_pago')->insert([
-                    'factura_id' => $factura->id,
-                    'metodo' => 'efectivo',
-                    'valor' => $efectivo,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
-            }
-            if ($tarjeta > 0) {
-                \Illuminate\Support\Facades\DB::table('metodos_pago')->insert([
-                    'factura_id' => $factura->id,
-                    'metodo' => 'tarjeta',
-                    'valor' => $tarjeta,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
-            }
-            if ($qr > 0) {
-                \Illuminate\Support\Facades\DB::table('metodos_pago')->insert([
-                    'factura_id' => $factura->id,
-                    'metodo' => 'qr',
-                    'valor' => $qr,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
-            }
+                $efectivo = (float) $request->input('monto_efectivo', 0);
+                $tarjeta = (float) $request->input('monto_tarjeta', 0);
+                $qr = (float) $request->input('monto_qr', 0);
+                $recibido = $efectivo + $tarjeta + $qr;
+                
+                $cambio = max(0, $recibido - $total);
+
+                $factura->monto_total = $total;
+                $factura->cambio = $mesa->es_admin ? 0 : $cambio;
+                $factura->estatus = 'pagado';
+                $factura->save();
+
+                // Marcar todos los productos como entregados
+                foreach ($factura->productos as $pxf) {
+                    $tracking = $pxf->estatusTracking;
+                    if (!$tracking) {
+                        $tracking = new \App\Models\EstatusXFactura();
+                        $tracking->productosxfactura_id = $pxf->id;
+                    }
+                    $tracking->estatus = 'entregado';
+                    $tracking->save();
+                }
+
+                if ($efectivo > 0) {
+                    \Illuminate\Support\Facades\DB::table('metodos_pago')->insert([
+                        'factura_id' => $factura->id,
+                        'metodo' => 'efectivo',
+                        'valor' => $efectivo,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
+                if ($tarjeta > 0) {
+                    \Illuminate\Support\Facades\DB::table('metodos_pago')->insert([
+                        'factura_id' => $factura->id,
+                        'metodo' => 'tarjeta',
+                        'valor' => $tarjeta,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
+                if ($qr > 0) {
+                    \Illuminate\Support\Facades\DB::table('metodos_pago')->insert([
+                        'factura_id' => $factura->id,
+                        'metodo' => 'qr',
+                        'valor' => $qr,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
+            });
         } // close if ($factura)
-        
+
+        if ($yaCobrada) {
+            return AccesoFacturas::respuestaYaCobrada($request);
+        }
+
         if ($request->ajax()) {
             event(new \App\Events\PedidoActualizado($id));
             return response()->json(['success' => true, 'factura_id' => $factura->id ?? null]);

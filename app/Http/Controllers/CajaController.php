@@ -227,10 +227,17 @@ class CajaController extends Controller
             // administrativas sin el permiso correspondiente.
             $mesaDestino = $targetMesaId ? \App\Models\Mesa::find($targetMesaId) : null;
             if ($tipo !== 'pos'
-                || ($factura && ($factura->tipo !== 'pos' || ! AccesoFacturas::esVisible($factura) || ! AccesoFacturas::puedeModificar($factura)))
+                || ($factura && ($factura->tipo !== 'pos' || ! AccesoFacturas::esVisible($factura)))
                 || ($mesaDestino && $mesaDestino->es_admin && ! \Illuminate\Support\Facades\Gate::allows('mesas.administrativas'))) {
                 DB::rollBack();
                 return response()->json(['message' => 'No tienes permisos para operar esta factura.'], 403);
+            }
+
+            // Cobro normal: una factura ya pagada (fila bloqueada arriba) nunca se
+            // vuelve a cobrar, para ningún rol. Sin cambios en ítems, pagos ni inventario.
+            if ($factura && ! AccesoFacturas::puedeCobrar($factura)) {
+                DB::rollBack();
+                return AccesoFacturas::respuestaYaCobrada($request);
             }
 
             if ($targetMesaId) {
@@ -330,7 +337,32 @@ class CajaController extends Controller
             }
 
             DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            Log::error('Error creando venta caja: '.$e->getMessage(), ['exception' => $e]);
 
+            return response()->json(['message' => 'Error creando venta', 'error' => $e->getMessage()], 500);
+        }
+
+        // A partir de aquí la venta ya está confirmada: nada posterior puede
+        // convertir la respuesta en un error.
+        $this->registrarEventoPagada($factura);
+
+        return response()->json([
+            'message' => 'Venta guardada',
+            'factura_id' => $factura->id,
+            'numero_orden' => $factura->numero_orden,
+            'redirect' => route('admin.alquiler.list'),
+        ]);
+    }
+
+    /**
+     * Notifica en tiempo real una venta ya confirmada. Un fallo aquí se registra
+     * en el log, pero no revierte ni invalida la venta.
+     */
+    private function registrarEventoPagada(Factura $factura): void
+    {
+        try {
             RealtimeEvent::record('factura.pagada', [
                 'entity_type' => 'factura',
                 'entity_id' => $factura->id,
@@ -340,13 +372,10 @@ class CajaController extends Controller
                 'numero_orden' => $factura->numero_orden,
                 'source' => 'caja',
             ]);
-
-            return response()->json(['message' => 'Venta guardada', 'factura_id' => $factura->id, 'numero_orden' => $factura->numero_orden, 'redirect' => route('alquiler.list')]);
         } catch (\Throwable $e) {
-            DB::rollBack();
-            Log::error('Error creando venta caja: '.$e->getMessage(), ['exception' => $e]);
-
-            return response()->json(['message' => 'Error creando venta', 'error' => $e->getMessage()], 500);
+            Log::warning('Venta confirmada, pero no se pudo registrar el evento en tiempo real: '.$e->getMessage(), [
+                'factura_id' => $factura->id,
+            ]);
         }
     }
 
@@ -390,9 +419,15 @@ class CajaController extends Controller
         }
 
         // Los endpoints de Caja POS solo operan facturas POS (nunca alquileres/eventos)
-        // dentro del alcance del usuario y, si ya está pagada, solo con permiso para modificarla
-        if ($factura->tipo !== 'pos' || ! AccesoFacturas::esVisible($factura) || ! AccesoFacturas::puedeModificar($factura)) {
+        // dentro del alcance del usuario
+        if ($factura->tipo !== 'pos' || ! AccesoFacturas::esVisible($factura)) {
             return response()->json(['message' => 'No tienes permisos para modificar esta factura.'], 403);
+        }
+
+        // Cobro normal: actualizar la venta reemplaza ítems y métodos de pago, así que
+        // una factura ya pagada nunca pasa por aquí (para ningún rol).
+        if (! AccesoFacturas::puedeCobrar($factura)) {
+            return AccesoFacturas::respuestaYaCobrada($request);
         }
 
         if ($factura->mesa_id) {
@@ -418,6 +453,14 @@ class CajaController extends Controller
 
         DB::beginTransaction();
         try {
+            // Revalidar sobre la fila bloqueada: impide que dos peticiones simultáneas
+            // (o una cobrada entre la comprobación anterior y ahora) se cobren dos veces.
+            $factura = Factura::whereKey($factura->id)->lockForUpdate()->first();
+            if (! AccesoFacturas::puedeCobrar($factura)) {
+                DB::rollBack();
+                return AccesoFacturas::respuestaYaCobrada($request);
+            }
+
             $factura->update([
                 'fecha' => $invoice['fecha'] ?? $factura->fecha,
                 'persona' => $invoice['cliente']['nombre'] ?? $factura->persona,
@@ -473,23 +516,16 @@ class CajaController extends Controller
             }
 
             DB::commit();
-
-            RealtimeEvent::record('factura.pagada', [
-                'entity_type' => 'factura',
-                'entity_id' => $factura->id,
-                'mesa_id' => $factura->mesa_id,
-                'tipo' => $factura->tipo,
-                'estatus' => $factura->estatus,
-                'numero_orden' => $factura->numero_orden,
-                'source' => 'caja',
-            ]);
-
-            return response()->json(['message' => 'Venta actualizada', 'factura_id' => $factura->id]);
         } catch (\Throwable $e) {
             DB::rollBack();
             Log::error('Error actualizando venta caja: '.$e->getMessage(), ['exception' => $e]);
 
             return response()->json(['message' => 'Error actualizando venta', 'error' => $e->getMessage()], 500);
         }
+
+        // Venta ya confirmada: el evento en tiempo real no puede invalidar la respuesta
+        $this->registrarEventoPagada($factura);
+
+        return response()->json(['message' => 'Venta actualizada', 'factura_id' => $factura->id]);
     }
 }
