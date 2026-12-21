@@ -25,20 +25,24 @@ use Illuminate\Support\Facades\Gate;
  * - Una factura ya pagada NUNCA se vuelve a cobrar, para ningún rol (incluido
  *   el administrador). Ver puedeCobrar() y respuestaYaCobrada().
  *
- * Rectificación administrativa (distinta del cobro):
- * - Corregir una factura ya pagada (p. ej. sus ítems) queda reservado a
- *   "facturas.modificar_pagadas" (solo administración). Ver puedeModificar().
- *   Un sistema formal de devoluciones o anulaciones aún no existe.
+ * Facturas pagadas (etapa 04):
+ * - Ningún rol modifica ni elimina por los flujos operativos los ítems de una
+ *   factura pagada (tampoco administración): alteraría el total cobrado, el
+ *   inventario y el arqueo de turnos cerrados. Ver puedeModificar().
+ * - Las correcciones requieren un mecanismo formal de anulación / nota crédito
+ *   / devolución que aún no existe ("facturas.modificar_pagadas" queda
+ *   reservada para él).
  */
 final class AccesoFacturas
 {
     /** @deprecated Usar EstadoFactura::PAGADA (regla única de estado pagado). */
     public const ESTADOS_PAGADA = EstadoFactura::PAGADA;
 
-    public const MENSAJE_PAGADA = 'La factura ya está pagada y no se puede modificar.';
+    public const MENSAJE_PAGADA = 'La factura ya está pagada y no se puede modificar. '
+        .'Las correcciones de facturas pagadas requieren el proceso formal de anulación (aún no disponible).';
 
     public const MENSAJE_YA_COBRADA = 'La factura ya está pagada y no se puede volver a cobrar. '
-        .'Cualquier corrección debe hacerse mediante una rectificación administrativa.';
+        .'Las correcciones requieren el proceso formal de anulación (aún no disponible).';
 
     public static function posVisibles(): Builder
     {
@@ -116,12 +120,18 @@ final class AccesoFacturas
     }
 
     /**
-     * Rectificación administrativa: ¿puede el usuario actual modificar (o
-     * eliminar ítems de) esta factura? Las pagadas solo con permiso expreso.
+     * ¿Se pueden modificar (o eliminar) los ítems de esta factura?
+     *
+     * Etapa 04: una factura pagada NO se modifica por los flujos operativos para
+     * ningún rol, tampoco el administrador. Editar sus ítems alteraba el total
+     * cobrado, el inventario y el arqueo de un turno ya cerrado sin dejar rastro.
+     * Esas correcciones requieren un mecanismo formal de anulación / nota
+     * crédito / devolución (etapa futura); la habilidad
+     * "facturas.modificar_pagadas" queda reservada para ese mecanismo.
      */
     public static function puedeModificar(?Factura $factura): bool
     {
-        return ! self::estaPagada($factura) || Gate::allows('facturas.modificar_pagadas');
+        return ! self::estaPagada($factura);
     }
 
     /**

@@ -233,7 +233,13 @@ class CobroUnicoYRespuestaCajaTest extends TestCase
             ->assertForbidden();
         $this->assertDatabaseHas('productosxfactura', ['id' => $item->id, 'cantidad' => 2]);
 
-        // El administrador conserva la corrección de ítems (rectificación), pero no el recobro
+        // Etapa 04: tampoco el administrador rectifica ítems de una factura pagada.
+        // El permiso queda reservado para el futuro proceso formal de anulación.
+        $this->actingAs($this->admin())
+            ->withHeader('X-Requested-With', 'XMLHttpRequest')
+            ->postJson("/admin/mesas/{$mesa->id}/pedido/item/{$item->id}/update", ['cantidad' => 1])
+            ->assertForbidden();
+        $this->assertDatabaseHas('productosxfactura', ['id' => $item->id, 'cantidad' => 2]);
         $this->assertTrue($this->admin()->can('facturas.modificar_pagadas'));
         $this->assertFalse($this->cocina()->can('facturas.modificar_pagadas'));
     }

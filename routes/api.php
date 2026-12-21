@@ -139,10 +139,10 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/alquiler', [AlquilerController::class, 'store'])->name('api.alquiler.store');
         Route::put('/alquiler/{id}', [AlquilerController::class, 'update'])->name('api.alquiler.update');
         Route::delete('/alquiler/{id}', function ($id) {
-            $factura = Factura::where('tipo', 'evento')->find($id);
-            $deleted = $factura ? $factura->delete() : false;
+            // Solo facturas de alquiler; ítems uno a uno para devolver inventario
+            $deleted = \App\Support\Ventas\EliminarFactura::ejecutar($id, 'evento');
 
-            return response()->json(['deleted' => (bool) $deleted]);
+            return response()->json(['deleted' => $deleted], $deleted ? 200 : 404);
         })->name('api.alquiler.delete');
 
         // PDF download via controller (returns binary/pdf)
@@ -177,10 +177,10 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     Route::delete('/caja/{id}', function ($id) {
-        $factura = Factura::where('tipo', 'pos')->find($id);
-        $deleted = $factura ? $factura->delete() : false;
+        // Solo pedidos POS pendientes (las pagadas → 409); devuelve inventario
+        $deleted = \App\Support\Ventas\EliminarFactura::ejecutar($id, 'pos');
 
-        return response()->json(['deleted' => (bool) $deleted]);
+        return response()->json(['deleted' => $deleted], $deleted ? 200 : 404);
     })->middleware('permiso:facturas.eliminar')->name('api.caja.delete');
 
     Route::get('/realtime/events', function (Request $request) {

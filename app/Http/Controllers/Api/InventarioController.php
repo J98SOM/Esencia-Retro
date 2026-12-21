@@ -22,7 +22,7 @@ class InventarioController extends Controller
             'stock_inicial' => 'required|integer|min:0',
             'stock_minimo' => 'required|integer|min:0',
             'unidad_medida' => 'nullable|string|max:50',
-            'descuento_inventario' => 'nullable|numeric|min:0',
+            'descuento_inventario' => 'nullable|integer|min:0|max:100000',
         ]);
 
         $inventario = Inventario::create($data);
@@ -43,7 +43,7 @@ class InventarioController extends Controller
             'stock_inicial' => 'required|integer|min:0',
             'stock_minimo' => 'required|integer|min:0',
             'unidad_medida' => 'nullable|string|max:50',
-            'descuento_inventario' => 'nullable|numeric|min:0',
+            'descuento_inventario' => 'nullable|integer|min:0|max:100000',
         ]);
 
         $inventario->update($data);

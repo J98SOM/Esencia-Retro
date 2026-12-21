@@ -12,8 +12,9 @@ use Tests\TestCase;
 
 /**
  * Cocina cobra y gestiona pedidos pendientes (incluso de turnos anteriores),
- * pero no modifica ni elimina facturas ya pagadas. La administración conserva
- * el control total. Se verifica en rutas web y API.
+ * pero no modifica ni elimina facturas ya pagadas. Desde la etapa 04 tampoco la
+ * administración las altera (requiere anulación formal); conserva la consulta
+ * del historial completo. Se verifica en rutas web y API.
  */
 class FacturasPagadasYPendientesTest extends TestCase
 {
@@ -176,8 +177,10 @@ class FacturasPagadasYPendientesTest extends TestCase
         $this->actingAs($this->cocina())->get("/admin/factura/{$factura->id}/pos-receipt")->assertOk();
     }
 
-    public function test_admin_conserva_el_control_sobre_facturas_pagadas(): void
+    public function test_admin_conserva_el_historial_pero_no_altera_facturas_pagadas(): void
     {
+        // Etapa 04: una factura pagada es inmutable para todos los roles. Corregirla
+        // requiere un proceso formal de anulación (pendiente), no una edición directa.
         $this->abrirCaja();
         $mesa = $this->mesaNormal();
         $factura = $this->pedidoConItems($mesa);
@@ -187,17 +190,22 @@ class FacturasPagadasYPendientesTest extends TestCase
         $this->actingAs($this->admin())
             ->withHeader("X-Requested-With", "XMLHttpRequest")
             ->deleteJson("/admin/mesas/{$mesa->id}/pedido/item/{$item->id}")
-            ->assertOk();
-        $this->assertDatabaseMissing('productosxfactura', ['id' => $item->id]);
+            ->assertForbidden();
+        $this->assertDatabaseHas('productosxfactura', ['id' => $item->id]);
 
-        // Historial completo, incluidas pagadas de turnos anteriores
+        // Historial completo, incluidas pagadas de turnos anteriores (lectura sí)
         $antigua = $this->facturaPos($this->mesaNormal(), 'pagado');
         $antigua->forceFill(['updated_at' => now()->subWeek()])->saveQuietly();
         \App\Models\AperturaCaja::query()->update(['last_factura_id' => $antigua->id + 1, 'fecha_apertura' => now()]);
 
         Sanctum::actingAs($this->admin());
         $this->getJson("/api/caja/{$antigua->id}")->assertOk();
-        $this->deleteJson("/api/caja/{$antigua->id}")->assertOk();
-        $this->assertDatabaseMissing('facturas', ['id' => $antigua->id]);
+        $this->deleteJson("/api/caja/{$antigua->id}")->assertStatus(409);
+        $this->assertDatabaseHas('facturas', ['id' => $antigua->id]);
+
+        // Un pedido pendiente antiguo sí se puede eliminar
+        $pendiente = $this->pendienteDeTurnoAnterior($this->mesaNormal());
+        $this->deleteJson("/api/caja/{$pendiente->id}")->assertOk()->assertJson(['deleted' => true]);
+        $this->assertDatabaseMissing('facturas', ['id' => $pendiente->id]);
     }
 }

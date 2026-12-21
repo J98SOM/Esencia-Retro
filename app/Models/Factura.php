@@ -21,6 +21,20 @@ class Factura extends Model
         'pagada_at' => 'datetime',
     ];
 
+    /**
+     * Al eliminar una factura, sus ítems se eliminan uno a uno (no por la cascada
+     * de la clave foránea) para que los observers devuelvan el inventario
+     * descontado. Debe ejecutarse dentro de una transacción.
+     */
+    protected static function booted(): void
+    {
+        static::deleting(function (Factura $factura) {
+            foreach (ProductoXFactura::where('factura_id', $factura->id)->orderBy('id')->get() as $item) {
+                $item->delete();
+            }
+        });
+    }
+
     /** Turno de caja en el que se recibió el dinero (NULL en históricos). */
     public function aperturaCaja()
     {

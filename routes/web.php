@@ -227,10 +227,10 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $data = $request->validate([
             'nombre' => 'required|string|max:255',
             'producto_id' => 'nullable|exists:productos,id',
-            'stock_inicial' => 'required|integer',
-            'stock_minimo' => 'required|integer',
+            'stock_inicial' => 'required|integer|min:0',
+            'stock_minimo' => 'required|integer|min:0',
             'unidad_medida' => 'required|string|max:50',
-            'descuento_inventario' => 'required|integer',
+            'descuento_inventario' => 'required|integer|min:0|max:100000',
         ]);
         Inventario::create($data);
         return redirect()->route('admin.inventario')->with('success', 'Insumo creado correctamente.');
@@ -241,10 +241,10 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $data = $request->validate([
             'nombre' => 'required|string|max:255',
             'producto_id' => 'nullable|exists:productos,id',
-            'stock_inicial' => 'required|integer',
-            'stock_minimo' => 'required|integer',
+            'stock_inicial' => 'required|integer|min:0',
+            'stock_minimo' => 'required|integer|min:0',
             'unidad_medida' => 'required|string|max:50',
-            'descuento_inventario' => 'required|integer',
+            'descuento_inventario' => 'required|integer|min:0|max:100000',
         ]);
         $inventario->update($data);
         return redirect()->route('admin.inventario')->with('success', 'Insumo actualizado correctamente.');
@@ -425,151 +425,116 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         return redirect()->route('admin.pedido', ['id' => $id])->with('success', $mensaje);
     })->middleware('permiso:pedidos.gestionar')->name('pedido.add');
 
-    Route::delete('/mesas/{mesaId}/pedido/item/{itemId}', function (Request $request, $mesaId, $itemId) use ($renderPedidoHtml) {
+    /*
+     * Modificaciones del pedido de una mesa (retirar ítem, cambiar cantidad,
+     * cambiar bebidas de un petaco). Cada una es atómica:
+     *   turno abierto (compartido) -> mesa -> factura -> ítem -> inventario.
+     * Dos trabajadores sobre el mismo pedido se ordenan por el bloqueo de la
+     * mesa; si el ítem ya no existe o la factura se cobró mientras tanto, se
+     * rechaza sin cambios. Las facturas pagadas no se modifican (ningún rol).
+     */
+    $modificarPedido = function (Request $request, $mesaId, $itemId, Closure $cambio, string $tipoEvento) use ($renderPedidoHtml) {
         $mesa = Mesa::findOrFail($mesaId);
         $item = ProductoXFactura::findOrFail($itemId);
-        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
+        if ($denegado = AccesoMesas::verificar($request, $mesa)) { return $denegado; }
         if ((int) optional($item->factura)->mesa_id !== (int) $mesa->id) { abort(404); } // el ítem debe pertenecer a la mesa de la URL
-        if (! AccesoFacturas::puedeModificar($item->factura)) { return AutorizarPermiso::denegar(request(), AccesoFacturas::MENSAJE_PAGADA); } // facturas pagadas: solo administración
-        $prodNombre = $item->producto ? $item->producto->nombre : ($item->descripcion ?? 'Producto');
-        $factura = $item->factura;
-        
-        $item->delete();
-        
-        if ($factura) {
-            $remainingCount = ProductoXFactura::where('factura_id', $factura->id)->count();
-            if ($remainingCount === 0) {
+        if (! AccesoFacturas::puedeModificar($item->factura)) { return AutorizarPermiso::denegar($request, AccesoFacturas::MENSAJE_PAGADA); }
+
+        $resultado = DB::transaction(function () use ($mesa, $itemId, $cambio) {
+            TurnoCaja::paraOperar(route('admin.mesas'));
+            $mesaBloqueada = Mesa::whereKey($mesa->id)->lockForUpdate()->firstOrFail();
+            $item = ProductoXFactura::whereKey($itemId)->lockForUpdate()->first();
+            if (! $item) {
+                throw OperacionRechazada::conflicto('El producto ya no está en el pedido (otro trabajador lo modificó). Recarga la pantalla.');
+            }
+            $factura = Factura::whereKey($item->factura_id)->lockForUpdate()->firstOrFail();
+            if ((int) $factura->mesa_id !== (int) $mesaBloqueada->id) {
+                throw PedidoPos::pedidoCambiado();
+            }
+            if (! AccesoFacturas::puedeModificar($factura)) {
+                throw OperacionRechazada::conflicto(AccesoFacturas::MENSAJE_PAGADA);
+            }
+
+            $mensaje = $cambio($item, $factura, $mesaBloqueada);
+
+            // Un pedido sin productos se cancela (su inventario ya se devolvió)
+            if (! ProductoXFactura::where('factura_id', $factura->id)->exists()) {
                 $factura->delete();
             } else {
-                $newTotal = DB::table('productosxfactura')
-                    ->where('factura_id', $factura->id)
-                    ->selectRaw('COALESCE(SUM(cantidad * precio_unitario), 0) as total')
-                    ->value('total') ?: 0;
-                $factura->monto_total = $mesa->es_admin ? 0 : (float) $newTotal;
-                $factura->save();
+                PedidoPos::recalcularTotal($factura, $mesaBloqueada);
             }
+
+            return $mensaje;
+        }, 3);
+
+        $mesaNombre = $mesa->nombre ?: 'Mesa '.$mesaId;
+        Notificar::pedido((int) $mesaId, str_replace(':mesa', $mesaNombre, $resultado['evento']), $tipoEvento);
+
+        if ($request->ajax() || $request->expectsJson()) {
+            return response()->json(['success' => true, 'html' => $renderPedidoHtml($mesaId), 'message' => $resultado['mensaje']]);
         }
-        
-        $mesaNombre = $mesa->nombre ?: "Mesa " . $mesaId;
-        $eventMessage = "Se quitó {$prodNombre} de {$mesaNombre}";
-        
-        session()->save();
-        dispatch(function() use ($mesaId, $eventMessage) {
-            event(new \App\Events\PedidoActualizado($mesaId, $eventMessage, "eliminado"));
-        })->afterResponse();
-        
-        if ($request->ajax()) {
-            return response()->json(['success' => true, 'html' => $renderPedidoHtml($mesaId), 'message' => 'Producto eliminado.']);
-        }
-        return redirect()->route('admin.pedido', ['id' => $mesaId])->with('success', 'Producto eliminado.');
+        return redirect()->route('admin.pedido', ['id' => $mesaId])->with('success', $resultado['mensaje']);
+    };
+
+    $nombreItem = fn (ProductoXFactura $item) => $item->producto ? $item->producto->nombre : ($item->descripcion ?? 'Producto');
+
+    Route::delete('/mesas/{mesaId}/pedido/item/{itemId}', function (Request $request, $mesaId, $itemId) use ($modificarPedido, $nombreItem) {
+        return $modificarPedido($request, $mesaId, $itemId, function (ProductoXFactura $item) use ($nombreItem) {
+            $nombre = $nombreItem($item);
+            $item->delete(); // el observer devuelve exactamente lo descontado
+
+            return ['mensaje' => 'Producto eliminado.', 'evento' => "Se quitó {$nombre} de :mesa"];
+        }, 'eliminado');
     })->middleware('permiso:pedidos.gestionar')->name('pedido.delete_item');
 
-    Route::post('/mesas/{mesaId}/pedido/item/{itemId}/update', function (Request $request, $mesaId, $itemId) use ($renderPedidoHtml) {
-        $mesa = Mesa::findOrFail($mesaId);
-        $item = ProductoXFactura::findOrFail($itemId);
-        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
-        if ((int) optional($item->factura)->mesa_id !== (int) $mesa->id) { abort(404); } // el ítem debe pertenecer a la mesa de la URL
-        if (! AccesoFacturas::puedeModificar($item->factura)) { return AutorizarPermiso::denegar(request(), AccesoFacturas::MENSAJE_PAGADA); } // facturas pagadas: solo administración
-        $prodNombre = $item->producto ? $item->producto->nombre : ($item->descripcion ?? 'Producto');
-        $factura = $item->factura;
-        $cantidad = intval($request->input('cantidad', 1));
-        
-        $mesaNombre = $mesa->nombre ?: "Mesa " . $mesaId;
-        
-        if ($cantidad <= 0) {
-            $item->delete();
-            if ($factura) {
-                $remainingCount = ProductoXFactura::where('factura_id', $factura->id)->count();
-                if ($remainingCount === 0) {
-                    $factura->delete();
-                } else {
-                    $newTotal = DB::table('productosxfactura')
-                        ->where('factura_id', $factura->id)
-                        ->selectRaw('COALESCE(SUM(cantidad * precio_unitario), 0) as total')
-                        ->value('total') ?: 0;
-                    $factura->monto_total = $mesa->es_admin ? 0 : (float) $newTotal;
-                    $factura->save();
-                }
+    Route::post('/mesas/{mesaId}/pedido/item/{itemId}/update', function (Request $request, $mesaId, $itemId) use ($modificarPedido, $nombreItem) {
+        $cantidad = $request->input('cantidad', 1);
+        if (! (is_int($cantidad) || (is_string($cantidad) && preg_match('/^-?\d{1,9}$/', trim($cantidad))))) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['cantidad' => 'La cantidad debe ser un número entero.']);
+        }
+        $cantidad = (int) $cantidad;
+        if ($cantidad > PedidoPos::MAX_CANTIDAD) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['cantidad' => 'La cantidad máxima por producto es '.PedidoPos::MAX_CANTIDAD.'.']);
+        }
+
+        return $modificarPedido($request, $mesaId, $itemId, function (ProductoXFactura $item, Factura $factura, Mesa $mesa) use ($cantidad, $nombreItem) {
+            $nombre = $nombreItem($item);
+            if ($cantidad <= 0) {
+                $item->delete();
+
+                return ['mensaje' => 'Producto eliminado.', 'evento' => "Se quitó {$nombre} de :mesa"];
             }
-            $eventMessage = "Se quitó {$prodNombre} de {$mesaNombre}";
-            session()->save();
-            dispatch(function() use ($mesaId, $eventMessage) {
-                event(new \App\Events\PedidoActualizado($mesaId, $eventMessage, "eliminado"));
-            })->afterResponse();
-            if ($request->ajax()) {
-                return response()->json(['success' => true, 'html' => $renderPedidoHtml($mesaId), 'message' => 'Producto eliminado.']);
+
+            $item->cantidad = $cantidad; // el observer descuenta o devuelve la diferencia
+            if ($mesa->es_admin) {
+                $item->precio_unitario = 0;
             }
-            return redirect()->route('admin.pedido', ['id' => $mesaId])->with('success', 'Producto eliminado.');
-        }
-        
-        $item->cantidad = $cantidad;
-        if ($mesa->es_admin) {
-            $item->precio_unitario = 0;
-        }
-        $item->save();
-        
-        if ($factura) {
-            $newTotal = DB::table('productosxfactura')
-                ->where('factura_id', $factura->id)
-                ->selectRaw('COALESCE(SUM(cantidad * precio_unitario), 0) as total')
-                ->value('total') ?: 0;
-            $factura->monto_total = $mesa->es_admin ? 0 : (float) $newTotal;
-            $factura->save();
-        }
-        
-        $eventMessage = "{$prodNombre} cambiado a {$cantidad}x en {$mesaNombre}";
-        session()->save();
-        dispatch(function() use ($mesaId, $eventMessage) {
-            event(new \App\Events\PedidoActualizado($mesaId, $eventMessage, "actualizado"));
-        })->afterResponse();
-        if ($request->ajax()) {
-            return response()->json(['success' => true, 'html' => $renderPedidoHtml($mesaId), 'message' => 'Cantidad actualizada.']);
-        }
-        return redirect()->route('admin.pedido', ['id' => $mesaId])->with('success', 'Cantidad actualizada.');
+            $item->save();
+
+            return ['mensaje' => 'Cantidad actualizada.', 'evento' => "{$nombre} cambiado a {$cantidad}x en :mesa"];
+        }, 'actualizado');
     })->middleware('permiso:pedidos.gestionar')->name('pedido.update_item');
 
-    Route::post('/mesas/{mesaId}/pedido/item/{itemId}/petaco-items', function (Request $request, $mesaId, $itemId) use ($renderPedidoHtml) {
-        $mesa = Mesa::findOrFail($mesaId);
-        $item = ProductoXFactura::with('petacoItems')->findOrFail($itemId);
-        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
-        if ((int) optional($item->factura)->mesa_id !== (int) $mesa->id) { abort(404); } // el ítem debe pertenecer a la mesa de la URL
-        if (! AccesoFacturas::puedeModificar($item->factura)) { return AutorizarPermiso::denegar(request(), AccesoFacturas::MENSAJE_PAGADA); } // facturas pagadas: solo administración
-        
-        $components = $request->input('components', []);
-        
-        // Eliminar las bebidas anteriores (su observer deleted repone automáticamente el inventario)
-        foreach ($item->petacoItems as $oldPi) {
-            $oldPi->delete();
-        }
-        
-        // Guardar las nuevas bebidas (su observer created descuenta automáticamente el nuevo inventario)
-        if (is_array($components)) {
-            foreach ($components as $comp) {
-                $compId = $comp['producto_id'] ?? null;
-                $compQty = intval($comp['cantidad'] ?? 0);
-                if ($compId && $compQty > 0) {
-                    \App\Models\PetacoProducto::create([
-                        'productosxfactura_id' => $item->id,
-                        'producto_id' => $compId,
-                        'cantidad' => $compQty,
-                    ]);
-                }
+    Route::post('/mesas/{mesaId}/pedido/item/{itemId}/petaco-items', function (Request $request, $mesaId, $itemId) use ($modificarPedido) {
+        $componentes = PedidoPos::validarComponentes($request->input('components', []));
+
+        return $modificarPedido($request, $mesaId, $itemId, function (ProductoXFactura $item) use ($componentes) {
+            if (! $item->producto || ! $item->producto->esPetaco()) {
+                throw new OperacionRechazada('Solo los petacos tienen bebidas configurables.');
             }
-        }
-        
-        $mesaNombre = $mesa->nombre ?: "Mesa " . $mesaId;
-        $eventMessage = "Se actualizaron las bebidas de {$item->descripcion} en {$mesaNombre}";
-        
-        session()->save();
-        dispatch(function() use ($mesaId, $eventMessage) {
-            event(new \App\Events\PedidoActualizado($mesaId, $eventMessage, "actualizado"));
-        })->afterResponse();
-        
-        if ($request->ajax()) {
-            return response()->json(['success' => true, 'html' => $renderPedidoHtml($mesaId), 'message' => 'Bebidas del petaco actualizadas.']);
-        }
-        return redirect()->route('admin.pedido', ['id' => $mesaId])->with('success', 'Bebidas del petaco actualizadas.');
+            // Reemplazo atómico: devolver las bebidas anteriores y descontar las nuevas;
+            // si alguna no tiene existencias, no cambia nada.
+            foreach (\App\Models\PetacoProducto::where('productosxfactura_id', $item->id)->orderBy('id')->get() as $anterior) {
+                $anterior->delete();
+            }
+            foreach ($componentes as $componente) {
+                \App\Models\PetacoProducto::create($componente + ['productosxfactura_id' => $item->id]);
+            }
+
+            return ['mensaje' => 'Bebidas del petaco actualizadas.', 'evento' => "Se actualizaron las bebidas de {$item->descripcion} en :mesa"];
+        }, 'actualizado');
     })->middleware('permiso:pedidos.gestionar')->name('pedido.update_petaco_items');
+
 
     Route::get('/mesas/{id}/checkout', function ($id) {
         if (! TurnoCaja::actual()) {
@@ -1151,9 +1116,11 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         if (auth()->user()?->rol?->name === 'cocina') {
             abort(403, 'Acción no autorizada.');
         }
-        ProductoXFactura::where('factura_id', $id)->delete();
-        \App\Models\MetodoPago::where('factura_id', $id)->delete();
-        Factura::destroy($id);
+        // Antes: borrado masivo que omitía los observers (no devolvía inventario)
+        // y permitía borrar facturas POS pagadas. Ahora transaccional y validado.
+        if (! \App\Support\Ventas\EliminarFactura::ejecutar($id)) {
+            abort(404);
+        }
         return redirect()->route('admin.alquiler.list')->with('status', 'Factura eliminada');
     })->middleware('permiso:facturas.eliminar')->name('alquiler.delete');
 

@@ -281,7 +281,10 @@ class AlquilerController extends Controller
             return response()->json(['message' => 'Invoice or factura_id missing'], 422);
         }
 
-        $factura = Factura::find($invoice['factura_id']);
+        // Solo facturas de alquiler: antes aceptaba cualquier id, incluidos pedidos
+        // POS pagados, lo que permitía reescribir ítems, total y estatus de una venta
+        // ya cobrada (y de un turno cerrado) desde el formulario de alquiler.
+        $factura = Factura::where('tipo', 'evento')->find($invoice['factura_id']);
         if (! $factura) {
             return response()->json(['message' => 'Factura no encontrada'], 404);
         }

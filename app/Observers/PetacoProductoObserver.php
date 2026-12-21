@@ -3,53 +3,38 @@
 namespace App\Observers;
 
 use App\Models\PetacoProducto;
-use App\Models\Inventario;
-use Illuminate\Support\Facades\Log;
+use App\Models\ProductoXFactura;
+use App\Support\Inventario\Existencias;
 
+/**
+ * Inventario de las bebidas de un petaco: cada bebida descuenta
+ * (cantidad de la bebida x cantidad de petacos del ítem) y al eliminarse
+ * devuelve exactamente lo que descontó (ver Existencias).
+ */
 class PetacoProductoObserver
 {
-    /**
-     * Handle the PetacoProducto "created" event.
-     */
-    public function created(PetacoProducto $petacoProducto): void
+    public function created(PetacoProducto $bebida): void
     {
-        $this->adjustStock($petacoProducto, false, 'Created');
+        $item = $bebida->productoXFactura;
+        $petacos = $item ? (string) $item->cantidad : '1';
+
+        Existencias::descontar($bebida->producto_id, bcmul((string) $bebida->cantidad, $petacos, 2), self::referencia($bebida, $item), 'Bebida de petaco');
     }
 
-    /**
-     * Handle the PetacoProducto "deleted" event.
-     */
-    public function deleted(PetacoProducto $petacoProducto): void
+    public function deleted(PetacoProducto $bebida): void
     {
-        $this->adjustStock($petacoProducto, true, 'Deleted');
+        $item = $bebida->productoXFactura;
+        $total = bcmul((string) $bebida->cantidad, $item ? (string) $item->cantidad : '1', 2);
+
+        Existencias::devolver($bebida->producto_id, $total, $total, self::referencia($bebida, $item), 'Bebida de petaco retirada');
     }
 
-    /**
-     * Ajusta el stock de los insumos del producto asociado al Petaco.
-     */
-    protected function adjustStock(PetacoProducto $petacoProducto, bool $isRestore, string $context): void
+    public static function referencia(PetacoProducto $bebida, ?ProductoXFactura $item): array
     {
-        $pxf = $petacoProducto->productoXFactura;
-        $petacoQty = $pxf ? (float)$pxf->cantidad : 1.0;
-        $totalUnits = (float)$petacoProducto->cantidad * $petacoQty;
-
-        if ($totalUnits <= 0 || !$petacoProducto->producto_id) {
-            return;
-        }
-
-        $inventarios = Inventario::where('producto_id', $petacoProducto->producto_id)->get();
-        foreach ($inventarios as $inv) {
-            if ($inv->descuento_inventario > 0) {
-                $unitsToAdjust = $totalUnits * (float)$inv->descuento_inventario;
-                if ($isRestore) {
-                    $inv->stock_inicial = (float)$inv->stock_inicial + $unitsToAdjust;
-                    Log::info("Inventario devuelto [Petaco {$context}]: {$inv->nombre} +{$unitsToAdjust}");
-                } else {
-                    $inv->stock_inicial = max(0, (float)$inv->stock_inicial - $unitsToAdjust);
-                    Log::info("Inventario descontado [Petaco {$context}]: {$inv->nombre} -{$unitsToAdjust}");
-                }
-                $inv->save();
-            }
-        }
+        return [
+            'petaco_producto_id' => $bebida->id,
+            'productosxfactura_id' => $bebida->productosxfactura_id,
+            'factura_id' => $item?->factura_id,
+        ];
     }
 }
