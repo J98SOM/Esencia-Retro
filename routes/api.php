@@ -10,7 +10,7 @@ use App\Http\Controllers\Api\KitchenController;
 use App\Http\Controllers\CajaController;
 use App\Models\Factura;
 use App\Models\RealtimeEvent;
-use App\Support\SanctumTokenResolver;
+use App\Support\AccesoTiempoReal;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
@@ -18,21 +18,17 @@ use Illuminate\Support\Facades\Route;
 // Registro público eliminado: las cuentas solo se crean desde la administración (POST /api/users o /admin/users).
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login');
 
-// Server-Sent Events stream (public route) — authenticates using query token via SanctumTokenResolver
+// Server-Sent Events stream. Autenticación con auth:sanctum (cookie de sesión del
+// mismo origen o cabecera Authorization: Bearer). Ya NO se acepta el token en la
+// URL (?token=...), porque quedaba expuesto en logs, historial y cabeceras Referer.
 Route::get('/realtime/stream', function (Request $request) {
-    $user = SanctumTokenResolver::resolveUser($request->query('token'));
-    if (! $user) {
-        return response()->json(['message' => 'Unauthorized'], 401);
-    }
-    if (! Gate::forUser($user)->allows('realtime.ver')) {
-        return response()->json(['message' => 'No tienes permisos para realizar esta acción.'], 403);
-    }
+    $visibles = AccesoTiempoReal::eventosVisibles($request->user());
 
     $afterId = (int) $request->integer('after_id', 0);
     $mesaId = $request->integer('mesa_id') ?: null;
     $eventKey = $request->string('event_key')->trim()->toString();
 
-    return response()->stream(function () use ($afterId, $mesaId, $eventKey): void {
+    return response()->stream(function () use ($visibles, $afterId, $mesaId, $eventKey): void {
         ignore_user_abort(true);
         set_time_limit(0);
 
@@ -43,7 +39,7 @@ Route::get('/realtime/stream', function (Request $request) {
         $lastId = $afterId;
 
         while (! connection_aborted()) {
-            $events = RealtimeEvent::query()
+            $events = (clone $visibles)
                 ->when($lastId > 0, fn ($query) => $query->where('id', '>', $lastId))
                 ->when($mesaId, fn ($query) => $query->where('mesa_id', $mesaId))
                 ->when($eventKey !== '', fn ($query) => $query->where('event_key', $eventKey))
@@ -72,7 +68,7 @@ Route::get('/realtime/stream', function (Request $request) {
         'Connection' => 'keep-alive',
         'X-Accel-Buffering' => 'no',
     ]);
-})->name('api.realtime.stream');
+})->middleware(['auth:sanctum', 'permiso:realtime.ver'])->name('api.realtime.stream');
 
 Route::middleware('auth:sanctum')->group(function () {
     // Auth routes (cualquier usuario autenticado)
@@ -192,7 +188,7 @@ Route::middleware('auth:sanctum')->group(function () {
         $mesaId = $request->integer('mesa_id') ?: null;
         $eventKey = $request->string('event_key')->trim()->toString();
 
-        $events = RealtimeEvent::query()
+        $events = AccesoTiempoReal::eventosVisibles($request->user())
             ->when($afterId > 0, fn ($query) => $query->where('id', '>', $afterId))
             ->when($mesaId, fn ($query) => $query->where('mesa_id', $mesaId))
             ->when($eventKey !== '', fn ($query) => $query->where('event_key', $eventKey))

@@ -9,6 +9,7 @@ use App\Models\RealtimeEvent;
 use App\Models\AperturaCaja;
 use App\Models\User;
 use App\Support\AccesoFacturas;
+use App\Support\EstadoFactura;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -52,7 +53,7 @@ class CajaController extends Controller
                       ->orWhere('metodos_pago.created_at', '>=', $activeCaja->fecha_apertura)
                       ->orWhere('facturas.updated_at', '>=', $activeCaja->fecha_apertura);
                 })
-                ->whereIn(DB::raw('LOWER(facturas.estatus)'), ['pagado', 'pagada'])
+                ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA)
                 ->select('metodos_pago.metodo', DB::raw('SUM(metodos_pago.valor) as total'))
                 ->groupBy('metodos_pago.metodo')
                 ->get();
@@ -64,7 +65,7 @@ class CajaController extends Controller
                     $q->where('facturas.id', '>', $activeCaja->last_factura_id)
                       ->orWhere('facturas.updated_at', '>=', $activeCaja->fecha_apertura);
                 })
-                ->whereIn(DB::raw('LOWER(facturas.estatus)'), ['pagado', 'pagada'])
+                ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA)
                 ->select(
                     'productosxfactura.producto_id',
                     DB::raw('COALESCE(productos.nombre, productosxfactura.descripcion) as producto_nombre'),
@@ -137,7 +138,7 @@ class CajaController extends Controller
                   ->orWhere('metodos_pago.created_at', '>=', $activeCaja->fecha_apertura)
                   ->orWhere('facturas.updated_at', '>=', $activeCaja->fecha_apertura);
             })
-            ->whereIn(DB::raw('LOWER(facturas.estatus)'), ['pagado', 'pagada'])
+            ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA)
             ->select('metodos_pago.metodo', DB::raw('SUM(metodos_pago.valor) as total'))
             ->groupBy('metodos_pago.metodo')
             ->get();
@@ -215,7 +216,7 @@ class CajaController extends Controller
 
             if (! $factura && $mesaId) {
                 $factura = Factura::where('mesa_id', $mesaId)
-                    ->whereNotIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada'])
+                    ->whereNotIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA)
                     ->orderBy('fecha', 'desc')
                     ->lockForUpdate()
                     ->first();

@@ -406,15 +406,12 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     function connectRealtime() {
-        const token = getToken();
-        if (!token) return;
-        const params = new URLSearchParams();
-        params.set('token', token);
-        // no mesa_id so we receive all mesa events
-        const url = '/api/realtime/stream?' + params.toString();
+        // La autenticación usa la cookie de sesión del mismo origen (auth:sanctum);
+        // el token ya no se envía en la URL. Sin mesa_id se reciben todas las mesas visibles.
+        const url = '/api/realtime/stream';
 
         try {
-            const es = new EventSource(url);
+            const es = new EventSource(url, { withCredentials: true });
 
             es.onopen = function () { console.log('Realtime connected'); };
             es.onerror = function (e) { console.warn('Realtime error', e); es.close(); setTimeout(connectRealtime, 2000); };

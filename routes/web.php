@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\View;
 use Illuminate\Support\Facades\Hash;
 use App\Support\CloudinaryHelper;
 use App\Support\AccesoFacturas;
+use App\Support\EstadoFactura;
 use App\Support\AccesoMesas;
 use App\Support\ProteccionAdministradores;
 use App\Support\Roles;
@@ -99,7 +100,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             ->orderByRaw('LENGTH(nombre) ASC')
             ->orderBy('nombre', 'ASC')
             ->get();
-        $pedidosActivos = Factura::whereNotIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada'])
+        $pedidosActivos = Factura::whereNotIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA)
             ->count();
 
         // Ventas del día y producto más vendido son estadísticas financieras del
@@ -109,7 +110,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $topProductoQty = 0;
         if (Gate::allows('ventas.consultar')) {
             $ventasDia = Factura::whereDate('fecha', today())
-                ->whereIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada'])
+                ->whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA)
                 ->sum('monto_total');
 
             $topProductoObj = ProductoXFactura::select('producto_id', DB::raw('SUM(cantidad) as total_qty'))
@@ -335,7 +336,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         
         $items = [];
         $total = 0;
-        if ($factura && !in_array(strtolower($factura->estatus), ['pagado', 'pagada'])) {
+        if ($factura && ! EstadoFactura::esPagada($factura->estatus)) {
             $items = $factura->productos;
             $total = $mesa->es_admin ? 0 : $items->sum(fn($it) => $it->cantidad * $it->precio_unitario);
         }
@@ -359,7 +360,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         
         $items = [];
         $total = 0;
-        if ($factura && !in_array(strtolower($factura->estatus), ['pagado', 'pagada'])) {
+        if ($factura && ! EstadoFactura::esPagada($factura->estatus)) {
             $items = $factura->productos;
             $total = $mesa->es_admin ? 0 : $items->sum(fn($it) => $it->cantidad * $it->precio_unitario);
         }
@@ -378,7 +379,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
         
         $factura = $mesa->latestFactura;
-        if (!$factura || in_array(strtolower($factura->estatus), ['pagado', 'pagada'])) {
+        if (!$factura || EstadoFactura::esPagada($factura->estatus)) {
             $max = \Illuminate\Support\Facades\DB::table('facturas')
                 ->where('tipo', 'pos')
                 ->select(\Illuminate\Support\Facades\DB::raw('MAX(CAST(numero_orden AS UNSIGNED)) as max'))
@@ -663,7 +664,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
         $factura = $mesa->latestFactura;
         
-        if (!$factura || in_array(strtolower($factura->estatus), ['pagado', 'pagada'])) {
+        if (!$factura || EstadoFactura::esPagada($factura->estatus)) {
             return redirect()->route('admin.pedido', ['id' => $id])->with('error', 'No hay órdenes activas para cobrar.');
         }
 
@@ -914,25 +915,25 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         };
 
         // 1. Bento Grid: Sales Volume Metrics
-        $salesQuery = Factura::whereIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada']);
+        $salesQuery = Factura::whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA);
         $salesQuery = $queryFilter($salesQuery);
         $ventasTotales = $salesQuery->sum('monto_total');
 
-        $pedidosQuery = Factura::whereIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada']);
+        $pedidosQuery = Factura::whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA);
         $pedidosQuery = $queryFilter($pedidosQuery);
         $pedidosCompletados = $pedidosQuery->count();
 
         $ticketPromedio = $pedidosCompletados > 0 ? ($ventasTotales / $pedidosCompletados) : 0;
 
         $productosQuery = ProductoXFactura::join('facturas', 'productosxfactura.factura_id', '=', 'facturas.id')
-            ->whereIn(DB::raw('LOWER(facturas.estatus)'), ['pagado', 'pagada']);
+            ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
         $productosQuery = $queryFilter($productosQuery);
         $productosVendidos = $productosQuery->sum('productosxfactura.cantidad');
 
         // 2. Products Sold Detail Query (Sorted by total sold)
         $productsSoldQuery = ProductoXFactura::join('facturas', 'productosxfactura.factura_id', '=', 'facturas.id')
             ->join('productos', 'productosxfactura.producto_id', '=', 'productos.id')
-            ->whereIn(DB::raw('LOWER(facturas.estatus)'), ['pagado', 'pagada']);
+            ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
         $productsSoldQuery = $queryFilter($productsSoldQuery);
         $productsSold = $productsSoldQuery->select(
                 'productos.nombre',
@@ -948,7 +949,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
 
         // 3. Payment Methods Breakdown
         $paymentQuery = \App\Models\MetodoPago::join('facturas', 'metodos_pago.factura_id', '=', 'facturas.id')
-            ->whereIn(DB::raw('LOWER(facturas.estatus)'), ['pagado', 'pagada']);
+            ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
         $paymentQuery = $queryFilter($paymentQuery);
         $metodosRaw = $paymentQuery->select('metodos_pago.metodo', DB::raw('SUM(metodos_pago.valor) as total'))
             ->groupBy('metodos_pago.metodo')
@@ -973,7 +974,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $totalMetodosSum = array_sum($metodosPago);
 
         // 4. Afluencia por Horas (Hourly distribution)
-        $trafficQuery = Factura::whereIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada']);
+        $trafficQuery = Factura::whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA);
         $trafficQuery = $queryFilter($trafficQuery);
         $trafficData = $trafficQuery->select(DB::raw('HOUR(created_at) as hour'), DB::raw('COUNT(*) as count'))
             ->groupBy(DB::raw('HOUR(created_at)'))
@@ -998,7 +999,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
                 'total_billed' => 0,
             ];
         }
-        $ordersQuery = Factura::whereIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada']);
+        $ordersQuery = Factura::whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA);
         $ordersQuery = $queryFilter($ordersQuery);
         $orders = $ordersQuery->get();
         if ($staff->count() > 0) {
@@ -1016,7 +1017,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         // 6. Categorías Más Vendidas
         $categoriesQuery = ProductoXFactura::join('facturas', 'productosxfactura.factura_id', '=', 'facturas.id')
             ->join('productos', 'productosxfactura.producto_id', '=', 'productos.id')
-            ->whereIn(DB::raw('LOWER(facturas.estatus)'), ['pagado', 'pagada']);
+            ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
         $categoriesQuery = $queryFilter($categoriesQuery);
         $categories = $categoriesQuery->select('productos.categoria', DB::raw('SUM(productosxfactura.cantidad * productosxfactura.precio_unitario) as total'))
             ->groupBy('productos.categoria')
@@ -1095,7 +1096,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         };
 
         $ordersQuery = Factura::with(['mesa', 'productos'])
-            ->whereIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada']);
+            ->whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA);
         $ordersQuery = $queryFilter($ordersQuery);
         $orders = $ordersQuery->get();
 
@@ -1248,8 +1249,9 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
 
     // Cocina (Web)
     Route::get('/cocina', function (Request $request) {
-        $orders = Factura::with(['productos.producto', 'productos.estatusTracking', 'mesa'])
-            ->whereNotIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada'])
+        // Solo pedidos POS pendientes; sin alquileres/eventos ni, sin permiso, mesas administrativas
+        $orders = AccesoFacturas::pedidosDeCocina()
+            ->with(['productos.producto', 'productos.estatusTracking', 'mesa'])
             ->orderBy('id', 'desc')
             ->get();
         if ($request->ajax() || $request->has('partial')) {
@@ -1261,8 +1263,14 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     Route::post('/cocina/item/{id}/status', function (Request $request, $id) {
         $pxf = App\Models\ProductoXFactura::findOrFail($id);
         $request->validate([
-            'estatus' => 'required|string',
+            'estatus' => 'required|string|in:pendiente,en preparacion,entregado',
         ]);
+
+        // El ítem debe pertenecer a un pedido que la cocina puede operar (POS pendiente
+        // y, sin permiso, de mesa no administrativa). Si no, se responde como inexistente.
+        if (! AccesoFacturas::esPedidoDeCocina($pxf->factura)) {
+            abort(404);
+        }
         
         $tracking = $pxf->estatusTracking;
         if (!$tracking) {
@@ -1293,12 +1301,25 @@ Route::middleware('auth')->get('/dashboard', function () {
 
 // Session preload endpoint for Caja from Mesas
 Route::middleware('auth')->post('/alquiler/caja/preload', function (Request $request) {
-    $products = $request->input('products');
-    $mesaId = $request->input('mesa_id');
-    
-    $factura = Factura::where('mesa_id', $mesaId)
-        ->whereNotIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada'])
-        ->first();
+    $datos = $request->validate([
+        'mesa_id' => 'nullable|integer|exists:mesas,id',
+        'products' => 'nullable|array|max:200',
+        'products.*.id' => 'required|integer',
+        'products.*.qty' => 'required|numeric|min:0.01|max:1000',
+    ]);
+    $products = $datos['products'] ?? [];
+    $mesaId = $datos['mesa_id'] ?? null;
+
+    // La mesa solicitada debe ser accesible para el usuario (mesas administrativas:
+    // solo administración y con la contraseña verificada en la sesión).
+    if ($mesaId && ($denegado = AccesoMesas::verificar($request, Mesa::findOrFail($mesaId)))) {
+        return $denegado;
+    }
+
+    // Solo se asocia una factura POS pendiente de esa mesa (nunca alquileres ni pagadas)
+    $factura = $mesaId
+        ? AccesoFacturas::pedidosDeCocina()->where('tipo', 'pos')->where('mesa_id', $mesaId)->orderByDesc('id')->first()
+        : null;
 
     $items = [];
     if (is_array($products)) {

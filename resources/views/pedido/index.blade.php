@@ -267,7 +267,7 @@
 
         // Echo listener for real-time updates from other clients
         if (window.Echo) {
-            window.Echo.channel('pedidos-canal')
+            window.Echo.private('pedidos')
                 .listen('.pedido.actualizado', (e) => {
                     console.log('Pedido actualizado recibido en detalle de pedido:', e);
                     if (String(e.mesaId) === String('{{ $mesaId }}')) {

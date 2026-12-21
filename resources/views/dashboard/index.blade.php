@@ -94,7 +94,7 @@
             <div id="dashboard-mesas-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4 max-h-[600px] overflow-y-auto pr-2 custom-scrollbar">
                 @foreach($mesas as $m)
                     @php
-                        $isOccupied = $m->latestFactura && !in_array(strtolower($m->latestFactura->estatus), ['pagado', 'pagada']);
+                        $isOccupied = $m->latestFactura && ! \App\Support\EstadoFactura::esPagada($m->latestFactura->estatus);
                     @endphp
                     @if($isOccupied)
                         <div class="bg-surface-container/60 backdrop-blur-md p-5 rounded-2xl border border-white/10 hover:border-primary/30 transition-all duration-300 hover:-translate-y-1 shadow-lg group active-glow">
@@ -158,7 +158,7 @@
             (function(){
                 // Refresh dashboard dynamically on Echo updates to maintain live state without API token overhead
                  if (window.Echo) {
-                    window.Echo.channel('pedidos-canal')
+                    window.Echo.private('pedidos')
                         .listen('.pedido.actualizado', (e) => {
                             console.log('Pedido actualizado recibido en dashboard:', e);
                             if (typeof window.playNotificationSound === 'function') {

@@ -42,8 +42,8 @@
     <!-- Status Filter Bar -->
     <div class="flex flex-wrap gap-4 mb-10" id="mesas-filters">
         <button id="btn-filter-all" data-status="all" class="filter-btn px-6 py-2 rounded-full bg-primary text-on-primary font-bold text-sm shadow-xl shadow-primary/10">Todas (<span id="count-all">{{ $mesas->count() }}</span>)</button>
-        <button id="btn-filter-libres" data-status="libre" class="filter-btn px-6 py-2 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors font-bold text-sm">Libres (<span id="count-libres">{{ $mesas->filter(fn($m) => !($m->latestFactura && !in_array(strtolower($m->latestFactura->estatus), ['pagado', 'pagada'])))->count() }}</span>)</button>
-        <button id="btn-filter-ocupadas" data-status="ocupada" class="filter-btn px-6 py-2 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors font-bold text-sm">Ocupadas (<span id="count-ocupadas">{{ $mesas->filter(fn($m) => $m->latestFactura && !in_array(strtolower($m->latestFactura->estatus), ['pagado', 'pagada']))->count() }}</span>)</button>
+        <button id="btn-filter-libres" data-status="libre" class="filter-btn px-6 py-2 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors font-bold text-sm">Libres (<span id="count-libres">{{ $mesas->filter(fn($m) => !($m->latestFactura && ! \App\Support\EstadoFactura::esPagada($m->latestFactura->estatus)))->count() }}</span>)</button>
+        <button id="btn-filter-ocupadas" data-status="ocupada" class="filter-btn px-6 py-2 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors font-bold text-sm">Ocupadas (<span id="count-ocupadas">{{ $mesas->filter(fn($m) => $m->latestFactura && ! \App\Support\EstadoFactura::esPagada($m->latestFactura->estatus))->count() }}</span>)</button>
     </div>
 
     @php
@@ -54,7 +54,7 @@
     <div id="mesas-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
         @foreach($mesas as $m)
             @php
-                $isOccupied = $m->latestFactura && !in_array(strtolower($m->latestFactura->estatus), ['pagado', 'pagada']);
+                $isOccupied = $m->latestFactura && ! \App\Support\EstadoFactura::esPagada($m->latestFactura->estatus);
                 $status = $isOccupied ? 'ocupada' : 'libre';
             @endphp
             <div class="mesa-card-item group relative {{ $isOccupied ? 'bg-surface-container-highest' : 'bg-surface-container-low' }} rounded-3xl p-6 border border-white/5 overflow-hidden transition-all duration-300 hover:shadow-2xl hover:shadow-primary/10" data-status="{{ $status }}" data-nombre="{{ strtolower($m->nombre) }}">
@@ -209,7 +209,7 @@
         initMesasFilters();
 
         if (window.Echo) {
-            window.Echo.channel('pedidos-canal')
+            window.Echo.private('pedidos')
                 .listen('.pedido.actualizado', (e) => {
                     console.log('Pedido actualizado recibido en mesas:', e);
                     if (typeof window.playNotificationSound === 'function') {

@@ -32,7 +32,8 @@ use Illuminate\Support\Facades\Gate;
  */
 final class AccesoFacturas
 {
-    public const ESTADOS_PAGADA = ['pagado', 'pagada'];
+    /** @deprecated Usar EstadoFactura::PAGADA (regla única de estado pagado). */
+    public const ESTADOS_PAGADA = EstadoFactura::PAGADA;
 
     public const MENSAJE_PAGADA = 'La factura ya está pagada y no se puede modificar.';
 
@@ -55,6 +56,34 @@ final class AccesoFacturas
         return $query;
     }
 
+    /**
+     * Pedidos que la cocina puede ver y operar: facturas pendientes de cobro.
+     * - Sin "alquiler.gestionar": solo POS (nunca alquileres/eventos).
+     * - Sin "mesas.administrativas": nunca de mesas administrativas.
+     * Sin límite de turno: un pedido abierto sigue en cocina.
+     */
+    public static function pedidosDeCocina(): Builder
+    {
+        $query = Factura::query()
+            ->whereNotIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
+
+        if (! Gate::allows('alquiler.gestionar')) {
+            $query->where('tipo', 'pos');
+        }
+
+        if (! Gate::allows('mesas.administrativas')) {
+            $query->where(fn ($q) => $q->whereNull('facturas.mesa_id')
+                ->orWhereIn('facturas.mesa_id', Mesa::where('es_admin', false)->select('id')));
+        }
+
+        return $query;
+    }
+
+    public static function esPedidoDeCocina(?Factura $factura): bool
+    {
+        return $factura !== null && self::pedidosDeCocina()->whereKey($factura->getKey())->exists();
+    }
+
     public static function esVisible(Factura $factura): bool
     {
         return self::posVisibles()->whereKey($factura->getKey())->exists();
@@ -63,7 +92,7 @@ final class AccesoFacturas
     public static function estaPagada(?Factura $factura): bool
     {
         return $factura !== null
-            && in_array(strtolower(trim((string) $factura->estatus)), self::ESTADOS_PAGADA, true);
+            && EstadoFactura::esPagada($factura->estatus);
     }
 
     /**
@@ -105,7 +134,7 @@ final class AccesoFacturas
         $turno = AperturaCaja::where('estado', 'abierta')->first();
 
         $query->where(function ($q) use ($turno) {
-            $q->whereNotIn(DB::raw('LOWER(facturas.estatus)'), self::ESTADOS_PAGADA);
+            $q->whereNotIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
 
             if ($turno) {
                 $q->orWhere('facturas.id', '>', $turno->last_factura_id)

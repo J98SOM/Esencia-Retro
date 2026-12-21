@@ -136,8 +136,8 @@ class ApiAutorizacionTest extends TestCase
 
     public function test_realtime_stream_exige_rol_valido(): void
     {
-        $token = $this->usuario(null)->createToken('prueba')->plainTextToken;
-        $this->getJson('/api/realtime/stream?token='.urlencode($token))->assertForbidden();
-        $this->getJson('/api/realtime/stream?token=token-invalido')->assertUnauthorized();
+        // Con sesión válida pero sin rol: 403
+        Sanctum::actingAs($this->usuario(null));
+        $this->getJson('/api/realtime/stream')->assertForbidden();
     }
 }

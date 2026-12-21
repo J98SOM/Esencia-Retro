@@ -2,8 +2,9 @@
 
 namespace App\Events;
 
-use Illuminate\Broadcasting\Channel;
+use App\Models\Mesa;
 use Illuminate\Broadcasting\InteractsWithSockets;
+use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Foundation\Events\Dispatchable;
 use Illuminate\Queue\SerializesModels;
@@ -22,19 +23,23 @@ class PedidoActualizado implements ShouldBroadcastNow
     public function __construct($mesaId, $message = null, $tipoCambio = 'actualizado')
     {
         $this->mesaId = $mesaId;
-        $this->message = $message;
         $this->tipoCambio = $tipoCambio;
+
+        // El canal lo reciben todos los roles operativos: la actividad de una mesa
+        // administrativa no se describe (productos, nombre de mesa) en el mensaje.
+        $esMesaAdministrativa = $mesaId && Mesa::whereKey($mesaId)->where('es_admin', true)->exists();
+        $this->message = $esMesaAdministrativa ? null : $message;
     }
 
     /**
-     * Get the channels the event should broadcast on.
+     * Canal privado "pedidos" (private-pedidos), autorizado en routes/channels.php.
      *
      * @return array<int, \Illuminate\Broadcasting\Channel>
      */
     public function broadcastOn(): array
     {
         return [
-            new Channel('pedidos-canal'),
+            new PrivateChannel('pedidos'),
         ];
     }
 

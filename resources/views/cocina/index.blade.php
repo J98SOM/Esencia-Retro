@@ -86,7 +86,7 @@
         }
 
         if (window.Echo) {
-            window.Echo.channel('pedidos-canal')
+            window.Echo.private('pedidos')
                 .listen('.pedido.actualizado', (e) => {
                     console.log('Pedido actualizado recibido en cocina:', e);
                     
