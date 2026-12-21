@@ -59,6 +59,13 @@ return [
             'prefix_indexes' => true,
             'strict' => true,
             'engine' => null,
+            // Etapa 04: READ COMMITTED. La integridad de ventas, cobros, caja e
+            // inventario se basa en bloqueos explícitos de fila (mesa, secuencia,
+            // turno, insumo) y claves únicas, no en instantáneas REPEATABLE READ.
+            // Con REPEATABLE READ, las lecturas con bloqueo sobre rangos vacíos
+            // (pedido pendiente de una mesa) tomaban bloqueos de hueco que
+            // interbloqueaban pedidos simultáneos en mesas distintas.
+            'isolation_level' => env('DB_ISOLATION_LEVEL', 'READ COMMITTED'),
             'options' => extension_loaded('pdo_mysql') ? array_filter([
                 (PHP_VERSION_ID >= 80500 ? Mysql::ATTR_SSL_CA : PDO::MYSQL_ATTR_SSL_CA) => env('MYSQL_ATTR_SSL_CA'),
                 \PDO::ATTR_PERSISTENT => true,

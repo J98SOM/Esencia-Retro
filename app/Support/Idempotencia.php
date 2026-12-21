@@ -71,10 +71,14 @@ final class Idempotencia
                     'updated_at' => now(),
                 ]);
             } catch (UniqueConstraintViolationException) {
-                // Lectura bloqueante: ve la versión confirmada más reciente
+                // Lectura bloqueante COMPARTIDA: ve la versión confirmada más reciente.
+                // El INSERT duplicado ya dejó un bloqueo compartido sobre la clave;
+                // pedir uno exclusivo (FOR UPDATE) obligaba a varios reintentos
+                // simultáneos a "subir" de compartido a exclusivo a la vez y se
+                // interbloqueaban (error 500 intermitente en la prueba de concurrencia).
                 $previo = DB::table('operaciones_idempotentes')
                     ->where('operacion', $operacion)->where('clave', $clave)
-                    ->lockForUpdate()->first();
+                    ->sharedLock()->first();
 
                 if (! $previo || ! hash_equals($previo->huella, $huella)) {
                     throw new OperacionRechazada(

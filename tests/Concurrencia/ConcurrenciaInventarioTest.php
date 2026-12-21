@@ -84,6 +84,32 @@ class ConcurrenciaInventarioTest extends TestCase
         $this->assertSame(3, (int) DB::table('secuencias_factura')->where('tipo', 'pos')->value('ultimo'), 'Los rechazos no consumen consecutivos');
     }
 
+    public function test_primeros_pedidos_simultaneos_en_mesas_distintas_no_interbloquean(): void
+    {
+        // Regresión (reproducción C02 tras el bloque A): con REPEATABLE READ, la
+        // búsqueda con bloqueo del pedido pendiente de cada mesa tomaba bloqueos
+        // de hueco y 2 de 8 primeros pedidos simultáneos terminaban en error 500
+        // por interbloqueo. Con READ COMMITTED todos deben registrarse.
+        $this->assertSame('READ-COMMITTED', DB::selectOne('SELECT @@transaction_isolation AS nivel')->nivel);
+        $this->abrirCaja();
+        // Estado real tras la migración: filas de secuencia creadas (el truncado las borra)
+        DB::table('secuencias_factura')->insertOrIgnore([['tipo' => 'pos', 'ultimo' => 0], ['tipo' => 'evento', 'ultimo' => 0]]);
+        $admin = $this->admin();
+        $peticiones = [];
+        for ($i = 1; $i <= 8; $i++) {
+            $mesa = Mesa::create(['nombre' => "Mesa {$i}", 'capacidad' => 2, 'es_admin' => false]);
+            $peticiones[] = ['metodo' => 'POST', 'uri' => "/admin/mesas/{$mesa->id}/pedido/add", 'usuario_id' => $admin->id,
+                'cabeceras' => ['X-Requested-With' => 'XMLHttpRequest'], 'datos' => ['producto_id' => $this->cerveza->id, 'cantidad' => 1]];
+        }
+        $resultados = $this->enParalelo($peticiones);
+
+        $this->assertSame(array_fill(0, 8, 200), $this->estados($resultados), json_encode(array_map(fn ($r) => $r['status'].' '.mb_substr($r['cuerpo'], 0, 260), $resultados), JSON_UNESCAPED_UNICODE));
+        $numeros = Factura::orderBy('numero_orden')->pluck('numero_orden')->all();
+        $this->assertSame(['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008'], $numeros);
+        $this->assertSame(92, (int) $this->botellas->fresh()->stock_inicial);
+        $this->assertSame(8, (int) DB::table('secuencias_factura')->where('tipo', 'pos')->value('ultimo'));
+    }
+
     public function test_dos_trabajadores_modifican_el_mismo_pedido(): void
     {
         $this->abrirCaja();
