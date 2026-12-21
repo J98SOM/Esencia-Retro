@@ -350,7 +350,7 @@
 
 {{-- JS dedicado a esta vista --}}
 @push('scripts')
-    <script src="{{ asset('js/alquiler.js') }}"></script>
+    @vite('resources/js/alquiler.js')
     @if(isset($factura) && $factura)
         <script>
             window.ALQUILER_EDITING = true;
