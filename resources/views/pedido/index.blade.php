@@ -4,8 +4,8 @@
 
 @section('content')
 @php
-    $roleName = strtolower(optional(auth()->user()->rol)->name ?? '');
-    $isMesero = in_array($roleName, ['mesero', 'waiter']);
+    // El botón de cobro se muestra según el permiso real (cobros.realizar), no por nombre de rol
+    $isMesero = ! auth()->user()->can('cobros.realizar');
 @endphp
 <div class="p-8 flex-1">
     <!-- Header Section -->

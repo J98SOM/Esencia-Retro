@@ -21,6 +21,11 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->statefulApi();
 
+        // Autorización por habilidades (ver App\Support\Permisos)
+        $middleware->alias([
+            'permiso' => \App\Http\Middleware\AutorizarPermiso::class,
+        ]);
+
         // Trust headers from reverse proxies (Railway, Heroku, etc.)
         $middleware->trustProxies(at: '*');
     })

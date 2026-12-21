@@ -10,6 +10,7 @@
             <p class="text-sm text-on-surface-variant">Total: {{ $facturas->total() }}</p>
         </div>
         <div class="flex items-center gap-4">
+            @can('alquiler.gestionar')
             <form method="GET" action="{{ route('admin.alquiler.list') }}" class="flex items-center gap-2">
                 <select name="tipo" onchange="this.form.submit()" class="bg-surface-container-high border border-white/10 text-white text-xs rounded-lg px-3 py-2">
                     <option value="todos" {{ request('tipo') == 'todos' ? 'selected' : '' }}>Todas</option>
@@ -17,9 +18,10 @@
                     <option value="pos" {{ request('tipo') == 'pos' ? 'selected' : '' }}>Punto de Venta (POS)</option>
                 </select>
             </form>
-            @if(!auth()->user()->rol || auth()->user()->rol->name !== 'cocina')
+            @endcan
+            @can('alquiler.gestionar')
             <a href="{{ route('admin.alquiler') }}" class="px-4 py-2 rounded-xl bg-primary text-on-primary font-bold uppercase tracking-widest text-xs">Nuevo Alquiler</a>
-            @endif
+            @endcan
         </div>
     </header>
 
@@ -67,7 +69,7 @@
                                         <button onclick="verAlquiler('{{ $f->id }}')" class="px-3 py-1.5 rounded-lg bg-primary/10 border border-primary/20 text-primary text-xs font-bold uppercase tracking-wider hover:bg-primary hover:text-on-primary transition-all">Ver</button>
                                     @endif
                                     
-                                    @if(!auth()->user()->rol || auth()->user()->rol->name !== 'cocina')
+                                    @can('alquiler.gestionar')
                                     <!-- Editar -->
                                     @if($f->tipo === 'pos' && $f->mesa_id)
                                         <a href="{{ route('admin.pedido', $f->mesa_id) }}" class="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs font-bold uppercase tracking-wider hover:bg-amber-500 hover:text-white transition-all">Editar</a>
@@ -81,7 +83,7 @@
                                         @method('DELETE')
                                         <button type="submit" class="px-3 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold uppercase tracking-wider hover:bg-red-500 hover:text-white transition-all">Eliminar</button>
                                     </form>
-                                    @endif
+                                    @endcan
                                 </div>
                             </td>
                         </tr>

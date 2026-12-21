@@ -64,8 +64,13 @@
                 <div class="w-16 h-16 bg-primary/10 text-primary rounded-2xl flex items-center justify-center mx-auto mb-4 border border-primary/20 shadow-lg shadow-primary/5">
                     <span class="material-symbols-outlined text-3xl">point_of_sale</span>
                 </div>
+                @can('caja.abrir_cerrar')
                 <h3 class="text-2xl font-black text-white">Apertura de Caja</h3>
                 <p class="text-sm text-slate-400 mt-2">Registra el monto inicial en caja y asigna el trabajador responsable</p>
+                @else
+                <h3 class="text-2xl font-black text-white">Caja Cerrada</h3>
+                <p class="text-sm text-slate-400 mt-2">Solo el administrador puede abrir la caja e iniciar el turno.</p>
+                @endcan
             </div>
 
             @if(session('error'))
@@ -75,6 +80,7 @@
                 </div>
             @endif
 
+            @can('caja.abrir_cerrar')
             <form action="{{ route('admin.caja.apertura') }}" method="POST" class="space-y-6">
                 @csrf
                 <div>
@@ -97,6 +103,7 @@
                     Abrir Caja e Iniciar Turno
                 </button>
             </form>
+            @endcan
         </div>
     @else
         <!-- VISTA DE CAJA POS (Con caja activa) -->
@@ -107,16 +114,20 @@
                     <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                     <p class="text-xs text-slate-400">
                         Turno asignado a: <strong class="text-white">{{ $activeCaja->trabajador }}</strong> | 
+                        @can('ventas.consultar')
                         Monto inicial: <strong class="text-primary">${{ number_format($activeCaja->monto_inicial, 2) }}</strong> | 
+                        @endcan
                         Apertura: <span class="text-slate-300">{{ $activeCaja->fecha_apertura->format('d/m/Y H:i') }}</span>
                     </p>
                 </div>
             </div>
             <div>
+                @can('caja.abrir_cerrar')
                 <button onclick="openModal('modal-cierre-caja')" class="px-4 py-2.5 rounded-xl bg-error/10 border border-error/20 text-error hover:bg-error hover:text-white transition-all flex items-center gap-2 text-sm font-bold shadow-lg shadow-error/5">
                     <span class="material-symbols-outlined text-sm">lock</span>
                     Cerrar Turno / Caja
                 </button>
+                @endcan
             </div>
         </header>
 
@@ -210,6 +221,13 @@
                 </div>
             </div>
         @else
+            @cannot('ventas.consultar')
+            <div class="bg-surface-container-low border border-white/5 rounded-2xl p-8 shadow-2xl mb-8 text-center">
+                <span class="material-symbols-outlined text-4xl text-primary">point_of_sale</span>
+                <h3 class="text-xl font-black text-white mt-3">Caja abierta</h3>
+                <p class="text-sm text-slate-400 mt-2">Para cobrar, abre la mesa desde <a href="{{ route('admin.mesas') }}" class="text-primary font-bold">Mesas</a> y usa la opción de cobro. El resumen de ventas del turno es exclusivo del administrador.</p>
+            </div>
+            @else
             <!-- VISTA DE REPORTE DEL TURNO ACTIVO - Visible por defecto -->
             @php
                 $efectivoVentas = 0;
@@ -264,13 +282,14 @@
                     </table>
                 </div>
             </div>
+            @endcannot
         @endif
     @endif
 </div>
 @endsection
 
 @push('modals')
-    @if($activeCaja)
+    @if($activeCaja && auth()->user()->can('caja.abrir_cerrar'))
         <!-- MODAL DE CIERRE DE CAJA -->
         <div id="modal-cierre-caja" class="modal-content hidden bg-surface-container-low border border-white/10 p-8 rounded-3xl w-full max-w-md shadow-2xl transform scale-95 transition-transform duration-300">
             <h3 class="text-2xl font-black text-white mb-2">Cierre de Caja</h3>

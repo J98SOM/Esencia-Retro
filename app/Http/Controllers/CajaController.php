@@ -8,28 +8,19 @@ use App\Models\ProductoXFactura;
 use App\Models\RealtimeEvent;
 use App\Models\AperturaCaja;
 use App\Models\User;
+use App\Support\AccesoFacturas;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
-use Illuminate\Routing\Controllers\HasMiddleware;
-use Illuminate\Routing\Controllers\Middleware;
-
-class CajaController extends Controller implements HasMiddleware
+/**
+ * La autorización se aplica en las rutas (middleware "permiso:caja.operar",
+ * ver routes/web.php, routes/api.php y App\Support\Permisos).
+ */
+class CajaController extends Controller
 {
-    public static function middleware(): array
-    {
-        return [
-            new Middleware(function ($request, $next) {
-                $roleName = strtolower(optional(auth()->user()->rol)->name ?? '');
-                if (in_array($roleName, ['mesero', 'waiter'])) {
-                    return redirect()->route('admin.dashboard')->with('error', 'No tienes permisos para acceder a la Caja.');
-                }
-                return $next($request);
-            }),
-        ];
-    }
 
     /**
      * Show caja view with next invoice number precomputed for 'pos' tipo.
@@ -49,9 +40,11 @@ class CajaController extends Controller implements HasMiddleware
         $activeCaja = AperturaCaja::where('estado', 'abierta')->first();
         $usuarios = User::orderBy('name')->get();
 
+        // El arqueo del turno (ventas por método de pago y productos vendidos) es
+        // información financiera: solo se calcula con "ventas.consultar".
         $ventasMetodos = [];
         $productosVendidos = [];
-        if ($activeCaja) {
+        if ($activeCaja && Gate::allows('ventas.consultar')) {
             $ventasMetodos = DB::table('metodos_pago')
                 ->join('facturas', 'metodos_pago.factura_id', '=', 'facturas.id')
                 ->where(function ($q) use ($activeCaja) {
@@ -229,8 +222,19 @@ class CajaController extends Controller implements HasMiddleware
             }
 
             $targetMesaId = $mesaId ?: ($factura ? $factura->mesa_id : null);
+
+            // Caja POS solo crea/opera facturas POS; nunca alquileres/eventos ni mesas
+            // administrativas sin el permiso correspondiente.
+            $mesaDestino = $targetMesaId ? \App\Models\Mesa::find($targetMesaId) : null;
+            if ($tipo !== 'pos'
+                || ($factura && ($factura->tipo !== 'pos' || ! AccesoFacturas::esVisible($factura) || ! AccesoFacturas::puedeModificar($factura)))
+                || ($mesaDestino && $mesaDestino->es_admin && ! \Illuminate\Support\Facades\Gate::allows('mesas.administrativas'))) {
+                DB::rollBack();
+                return response()->json(['message' => 'No tienes permisos para operar esta factura.'], 403);
+            }
+
             if ($targetMesaId) {
-                $mesaObj = \App\Models\Mesa::find($targetMesaId);
+                $mesaObj = $mesaDestino;
                 if ($mesaObj && $mesaObj->es_admin) {
                     $invoice['total'] = 0;
                     $invoice['cambio'] = 0;
@@ -385,8 +389,17 @@ class CajaController extends Controller implements HasMiddleware
             return response()->json(['message' => 'Factura no encontrada'], 404);
         }
 
+        // Los endpoints de Caja POS solo operan facturas POS (nunca alquileres/eventos)
+        // dentro del alcance del usuario y, si ya está pagada, solo con permiso para modificarla
+        if ($factura->tipo !== 'pos' || ! AccesoFacturas::esVisible($factura) || ! AccesoFacturas::puedeModificar($factura)) {
+            return response()->json(['message' => 'No tienes permisos para modificar esta factura.'], 403);
+        }
+
         if ($factura->mesa_id) {
             $mesaObj = \App\Models\Mesa::find($factura->mesa_id);
+            if ($mesaObj && $mesaObj->es_admin && ! \Illuminate\Support\Facades\Gate::allows('mesas.administrativas')) {
+                return response()->json(['message' => 'No tienes permisos para modificar esta factura.'], 403);
+            }
             if ($mesaObj && $mesaObj->es_admin) {
                 $invoice['total'] = 0;
                 $invoice['cambio'] = 0;

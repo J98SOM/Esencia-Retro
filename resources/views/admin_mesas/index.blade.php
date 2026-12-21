@@ -15,11 +15,11 @@
                 <input id="mesas-search" class="w-full bg-surface-container-low border-none focus:ring-2 focus:ring-primary text-on-surface placeholder:text-slate-500 rounded-xl px-4 py-3 pl-11 outline-none" placeholder="Buscar mesa..." type="text"/>
                 <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">search</span>
             </div>
-            @if(auth()->user()->rol && auth()->user()->rol->name === 'admin')
+            @can('mesas.administrar')
             <button onclick="openModal('modal-add-table')" class="p-3 bg-primary rounded-xl text-on-primary font-bold hover:scale-95 transition-all whitespace-nowrap">
                 Nueva Mesa
             </button>
-            @endif
+            @endcan
         </div>
     </div>
 
@@ -95,12 +95,12 @@
                                 <button type="button" onclick="openModal('modal-caja-cerrada-alerta')" class="flex-1 py-2 bg-white/5 hover:bg-white/10 rounded-lg text-center text-[10px] font-bold uppercase tracking-widest block transition-colors w-full">Detalles</button>
                             @endif
                         @endif
-                        @if(auth()->user()->rol && auth()->user()->rol->name === 'admin')
+                        @can('mesas.administrar')
                         <form method="POST" action="{{ route('admin.mesas.delete', ['id' => $m->id]) }}" onsubmit="return confirm('¿Eliminar mesa?')">
                             @csrf
                             <button type="submit" class="w-full py-2 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-colors">Eliminar</button>
                         </form>
-                        @endif
+                        @endcan
                     </div>
                 </div>
             </div>

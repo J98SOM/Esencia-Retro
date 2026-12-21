@@ -121,6 +121,14 @@
         </div>
         
         <div class="flex-1 flex flex-col overflow-x-hidden">
+            @if(session('acceso_denegado'))
+                <div class="px-8 pt-6" role="alert">
+                    <div class="p-3 rounded bg-red-700/10 text-red-300 flex items-center gap-2">
+                        <span class="material-symbols-outlined text-base">block</span>
+                        <span>{{ session('acceso_denegado') }}</span>
+                    </div>
+                </div>
+            @endif
             @yield('content')
         </div>
 
@@ -144,7 +152,9 @@
         @php
             $freeMesas = \App\Models\Mesa::whereDoesntHave('facturas', function($query) {
                 $query->whereNotIn(\Illuminate\Support\Facades\DB::raw('LOWER(estatus)'), ['pagado', 'pagada']);
-            })->orderBy('nombre')->get();
+            })
+            ->when(! \Illuminate\Support\Facades\Gate::allows('mesas.administrativas'), fn ($q) => $q->where('es_admin', false))
+            ->orderBy('nombre')->get();
             $hasActiveCaja = \App\Models\AperturaCaja::where('estado', 'abierta')->exists();
         @endphp
         <div id="modal-new-order" class="modal-content hidden bg-surface-container-low border border-white/10 p-8 rounded-3xl w-full max-w-md shadow-2xl transform scale-95 transition-transform duration-300">
@@ -192,10 +202,7 @@
             </p>
             <div class="flex gap-3 pt-4 border-t border-white/10">
                 <button type="button" onclick="closeModals()" class="flex-1 py-3 rounded-xl border border-white/10 hover:bg-white/5 transition-colors font-bold text-sm text-white">Volver</button>
-                @php
-                    $currentUserRole = strtolower(optional(auth()->user()->rol)->name ?? '');
-                @endphp
-                @if($currentUserRole === 'admin')
+                @can('caja.abrir_cerrar')
                     <a href="{{ route('admin.caja') }}" class="flex-1 py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm text-center flex items-center justify-center gap-1">
                         <span class="material-symbols-outlined text-sm">lock_open</span>
                         Abrir Caja
@@ -204,7 +211,7 @@
                     <div class="flex-1 py-3 bg-white/5 text-slate-400 font-bold rounded-xl text-xs text-center flex items-center justify-center">
                         Pide al Administrador abrir caja
                     </div>
-                @endif
+                @endcan
             </div>
         </div>
 

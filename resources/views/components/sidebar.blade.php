@@ -1,6 +1,6 @@
 @php
     $user = auth()->user();
-    $roleName = strtolower(optional($user->rol)->name ?? '');
+    $roleName = $user->rolNormalizado() ?? '';
 @endphp
 
 <aside id="sidebar" class="h-screen w-64 fixed left-0 top-0 bg-[#050505] border-r border-white/5 flex flex-col py-6 z-50 transition-all duration-300">
@@ -16,120 +16,122 @@
     
     <nav class="flex-1 px-4 space-y-2 mt-4 overflow-y-auto custom-scrollbar overflow-x-hidden">
         <div class="mb-4 text-center">
+            @can('pedidos.gestionar')
             <button onclick="openModal('modal-new-order')" class="w-full bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold py-3 rounded-xl shadow-lg shadow-primary/10 flex items-center justify-center gap-2 hover:scale-95 transition-all mb-6 nav-btn">
                 <span class="material-symbols-outlined text-sm">add</span>
                 <span class="sidebar-text tracking-normal">Nueva Orden</span>
             </button>
+            @endcan
             <span class="px-4 font-['Inter'] uppercase tracking-widest text-[10px] text-slate-500 sidebar-text block text-left">Menú Principal</span>
         </div>
         
         <!-- Dashboard Tab -->
-        @if(in_array($roleName, ['admin', 'mesero', 'cocina']))
+        @can('dashboard.ver')
         <a href="{{ route('admin.dashboard') }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.dashboard') ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">dashboard</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Dashboard</span>
         </a>
-        @endif
+        @endcan
         
         <!-- Products Tab -->
-        @if($roleName === 'admin')
+        @can('productos.administrar')
         <a href="{{ route('admin.productos') }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.productos') ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">inventory_2</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Productos</span>
         </a>
-        @endif
+        @endcan
 
         <!-- Inventory Tab -->
-        @if($roleName === 'admin')
+        @can('inventario.administrar')
         <a href="{{ route('admin.inventario') }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.inventario') ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">warehouse</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Inventario</span>
         </a>
-        @endif
+        @endcan
 
         <!-- Tables Tab -->
-        @if(in_array($roleName, ['admin', 'mesero', 'cocina']))
+        @can('mesas.ver')
         <a href="{{ route('admin.mesas') }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.mesas') || request()->routeIs('admin.pedido') ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">table_restaurant</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Mesas</span>
         </a>
-        @endif
+        @endcan
 
         <!-- Kitchen / Cocina Tab -->
-        @if(in_array($roleName, ['admin', 'cocina']))
+        @can('cocina.gestionar')
         <a href="{{ route('admin.cocina') }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.cocina') ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">restaurant_menu</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Cocina</span>
         </a>
-        @endif
+        @endcan
 
         <!-- Reports Tab -->
-        @if($roleName === 'admin')
+        @can('reportes.ver')
         <a href="{{ route('admin.reportes') }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.reportes') ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">analytics</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Reportes</span>
         </a>
-        @endif
+        @endcan
 
         <!-- Rental Tab -->
-        @if($roleName === 'admin')
+        @can('alquiler.gestionar')
         <a href="{{ route('admin.alquiler') }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.alquiler') ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">celebration</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Alquiler Salón</span>
         </a>
-        @endif
+        @endcan
 
         <!-- Alquiler List Tab -->
-        @if($roleName === 'admin')
+        @can('alquiler.gestionar')
         <a href="{{ route('admin.alquiler.list', ['tipo' => 'evento']) }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.alquiler.list') && request('tipo') === 'evento' ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">list_alt</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Alquiler List</span>
         </a>
-        @endif
+        @endcan
 
         <!-- Caja Tab -->
-        @if(!in_array($roleName, ['mesero', 'waiter']))
+        @can('caja.operar')
         <a href="{{ route('admin.caja') }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.caja') ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">point_of_sale</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Caja POS</span>
         </a>
-        @endif
+        @endcan
 
         <!-- Facturas Tab -->
-        @if(in_array($roleName, ['admin','cocina']))
+        @can('facturas_pos.ver')
         <a href="{{ route('admin.alquiler.list') }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.alquiler.list') && request('tipo') !== 'evento' ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">receipt_long</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Facturas</span>
         </a>
-        @endif
+        @endcan
 
         <!-- Users Tab -->
-        @if($roleName === 'admin')
+        @can('usuarios.administrar')
         <a href="{{ route('admin.users') }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.users') ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">group</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Usuarios</span>
         </a>
-        @endif
+        @endcan
 
         <!-- Roles Tab -->
-        @if($roleName === 'admin')
+        @can('roles.administrar')
         <a href="{{ route('admin.roles') }}"
             class="nav-link flex items-center gap-3 px-4 py-3 {{ request()->routeIs('admin.roles') ? 'bg-primary/15 text-primary border-r-4 border-primary backdrop-blur-md rounded-l-xl' : 'text-slate-500 hover:bg-white/5 rounded-xl' }} transition-all group overflow-hidden">
             <span class="material-symbols-outlined group-hover:scale-110 transition-transform">admin_panel_settings</span>
             <span class="font-['Inter'] uppercase tracking-widest text-[10px] sidebar-text whitespace-nowrap">Roles</span>
         </a>
-        @endif
+        @endcan
     </nav>
 
     <!-- Bottom Profile & Settings -->

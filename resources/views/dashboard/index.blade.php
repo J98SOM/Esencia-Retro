@@ -20,7 +20,8 @@
     </header>
 
     <!-- Summary Grid (Bento Style) -->
-    <div class="grid grid-cols-1 md:grid-cols-4 gap-6 mb-10">
+    <div class="grid grid-cols-1 {{ auth()->user()->can('ventas.consultar') ? 'md:grid-cols-4' : 'md:grid-cols-2' }} gap-6 mb-10">
+        @can('ventas.consultar')
         <div class="bg-surface-container-low p-6 rounded-xl relative overflow-hidden group">
             <div class="relative z-10">
                 <p class="font-['Inter'] uppercase tracking-widest text-[10px] text-slate-500 mb-4">Ventas del Día</p>
@@ -34,6 +35,7 @@
                 <span class="material-symbols-outlined text-9xl text-white">payments</span>
             </div>
         </div>
+        @endcan
 
         <div class="bg-surface-container-low p-6 rounded-xl relative overflow-hidden group">
             <div class="relative z-10">
@@ -49,6 +51,7 @@
             </div>
         </div>
 
+        @can('ventas.consultar')
         <div class="bg-surface-container-low p-6 rounded-xl relative overflow-hidden group">
             <div class="relative z-10">
                 <p class="font-['Inter'] uppercase tracking-widest text-[10px] text-slate-500 mb-4">Producto Más Vendido</p>
@@ -60,6 +63,7 @@
             </div>
         </div>
 
+        @endcan
         <div class="bg-surface-container-low p-6 rounded-xl relative overflow-hidden group border border-error/5">
             <div class="relative z-10">
                 <p class="font-['Inter'] uppercase tracking-widest text-[10px] text-slate-500 mb-4">Alertas de Inventario</p>
@@ -142,12 +146,12 @@
                     @endif
                 @endforeach
 
-                @if(auth()->user()->rol && auth()->user()->rol->name === 'admin')
+                @can('mesas.administrar')
                 <div onclick="window.location.href='{{ route('admin.mesas') }}'" class="bg-surface-container-low border border-white/5 rounded-xl flex flex-col items-center justify-center p-6 border-dashed border-2 hover:border-primary/50 transition-all cursor-pointer">
                     <span class="material-symbols-outlined text-3xl text-primary/50">add_circle</span>
                     <span class="text-[10px] font-bold uppercase tracking-widest text-primary/50 mt-2">Nueva Mesa</span>
                 </div>
-                @endif
+                @endcan
             </div>
             @push('scripts')
             <script>
@@ -292,10 +296,16 @@
         </p>
         <div class="flex gap-3 pt-4 border-t border-white/10">
             <button type="button" onclick="closeModals()" class="flex-1 py-3 rounded-xl border border-white/10 hover:bg-white/5 transition-colors font-bold text-sm text-white">Volver</button>
+            @can('caja.abrir_cerrar')
             <a href="{{ route('admin.caja') }}" class="flex-1 py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm text-center flex items-center justify-center gap-1">
                 <span class="material-symbols-outlined text-sm">lock_open</span>
                 Abrir Caja
             </a>
+            @else
+            <div class="flex-1 py-3 bg-white/5 text-slate-400 font-bold rounded-xl text-xs text-center flex items-center justify-center">
+                Pide al Administrador abrir caja
+            </div>
+            @endcan
         </div>
     </div>
 @endpush

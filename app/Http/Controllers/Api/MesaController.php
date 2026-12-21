@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\MesaRequest;
 use App\Models\Mesa;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Gate;
 
 class MesaController extends Controller
 {
@@ -15,7 +16,7 @@ class MesaController extends Controller
             ->orderByRaw('LENGTH(nombre) ASC')
             ->orderBy('nombre', 'ASC');
             
-        if (!auth()->check() || !auth()->user()->rol || auth()->user()->rol->name !== 'admin') {
+        if (! Gate::allows('mesas.administrativas')) {
             $query->where('es_admin', false);
         }
         
@@ -32,6 +33,11 @@ class MesaController extends Controller
 
     public function show(Mesa $mesa): JsonResponse
     {
+        // Las mesas administrativas no existen para quien no tiene permiso sobre ellas
+        if ($mesa->es_admin && ! Gate::allows('mesas.administrativas')) {
+            return response()->json(['message' => 'Mesa no encontrada'], 404);
+        }
+
         return response()->json($mesa);
     }
 

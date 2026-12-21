@@ -18,6 +18,13 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\Facades\Hash;
 use App\Support\CloudinaryHelper;
+use App\Support\AccesoFacturas;
+use App\Support\AccesoMesas;
+use App\Support\ProteccionAdministradores;
+use App\Support\Roles;
+use App\Http\Middleware\AutorizarPermiso;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Gate;
 
 // Root redirect
 Route::get('/', function () {
@@ -34,24 +41,43 @@ Route::post('/login', function (Request $request) {
         'password' => 'required',
     ]);
 
-    if (Auth::attempt($credentials)) {
-        $request->session()->regenerate();
-        $user = Auth::user();
-        
-        // redirect based on role
-        $roleName = strtolower(optional($user->rol)->name);
-        $routeMap = [
-            'admin' => 'admin.dashboard',
-            'waiter' => 'admin.mesas',
-            'mesero' => 'admin.mesas',
-            'kitchen' => 'admin.mesas',
-            'cocina' => 'admin.mesas',
-        ];
-        $dest = $routeMap[$roleName] ?? 'admin.dashboard';
-        return redirect()->route($dest);
+    // Límite de intentos: 5 por minuto por email + IP
+    $throttleKey = strtolower($credentials['email']).'|'.$request->ip();
+    if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
+        $segundos = RateLimiter::availableIn($throttleKey);
+        return back()->onlyInput('email')->withErrors([
+            'email' => "Demasiados intentos de inicio de sesión. Intenta de nuevo en {$segundos} segundos.",
+        ]);
     }
 
-    return back()->withErrors([
+    if (Auth::attempt($credentials)) {
+        RateLimiter::clear($throttleKey);
+        $user = Auth::user();
+
+        // Denegación por defecto: un usuario sin rol reconocido no puede iniciar sesión
+        if ($user->rolNormalizado() === null) {
+            Auth::logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+            return back()->onlyInput('email')->withErrors([
+                'email' => 'Tu usuario no tiene un rol autorizado. Contacta al administrador.',
+            ]);
+        }
+
+        $request->session()->regenerate();
+
+        // redirect based on role
+        $routeMap = [
+            Roles::ADMIN => 'admin.dashboard',
+            Roles::MESERO => 'admin.mesas',
+            Roles::COCINA => 'admin.mesas',
+        ];
+        return redirect()->route($routeMap[$user->rolNormalizado()]);
+    }
+
+    RateLimiter::hit($throttleKey, 60);
+
+    return back()->onlyInput('email')->withErrors([
         'email' => 'Las credenciales no coinciden con nuestros registros.',
     ]);
 })->name('login.post');
@@ -69,23 +95,30 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     
     Route::get('/dashboard', function () {
         $mesas = Mesa::with(['latestFactura.productos.producto'])
+            ->when(! Gate::allows('mesas.administrativas'), fn ($q) => $q->where('es_admin', false))
             ->orderByRaw('LENGTH(nombre) ASC')
             ->orderBy('nombre', 'ASC')
             ->get();
-        $ventasDia = Factura::whereDate('fecha', today())
-            ->whereIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada'])
-            ->sum('monto_total');
-        
         $pedidosActivos = Factura::whereNotIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada'])
             ->count();
-            
-        // Find top selling product
-        $topProductoObj = ProductoXFactura::select('producto_id', DB::raw('SUM(cantidad) as total_qty'))
-            ->groupBy('producto_id')
-            ->orderByDesc('total_qty')
-            ->first();
-        $topProducto = $topProductoObj ? (Producto::find($topProductoObj->producto_id)->nombre ?? 'Ninguno') : 'Ninguno';
-        $topProductoQty = $topProductoObj ? $topProductoObj->total_qty : 0;
+
+        // Ventas del día y producto más vendido son estadísticas financieras del
+        // negocio: solo se calculan (y se muestran) con "ventas.consultar".
+        $ventasDia = null;
+        $topProducto = null;
+        $topProductoQty = 0;
+        if (Gate::allows('ventas.consultar')) {
+            $ventasDia = Factura::whereDate('fecha', today())
+                ->whereIn(DB::raw('LOWER(estatus)'), ['pagado', 'pagada'])
+                ->sum('monto_total');
+
+            $topProductoObj = ProductoXFactura::select('producto_id', DB::raw('SUM(cantidad) as total_qty'))
+                ->groupBy('producto_id')
+                ->orderByDesc('total_qty')
+                ->first();
+            $topProducto = $topProductoObj ? (Producto::find($topProductoObj->producto_id)->nombre ?? 'Ninguno') : 'Ninguno';
+            $topProductoQty = $topProductoObj ? $topProductoObj->total_qty : 0;
+        }
         
         // Count low stock alerts
         $alertasInventario = Inventario::whereRaw('stock_inicial <= stock_minimo')->count();
@@ -96,7 +129,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $activeCaja = \App\Models\AperturaCaja::where('estado', 'abierta')->first();
 
         return view('dashboard.index', compact('mesas', 'ventasDia', 'pedidosActivos', 'topProducto', 'topProductoQty', 'alertasInventario', 'alertas', 'activeCaja'));
-    })->name('dashboard');
+    })->middleware('permiso:dashboard.ver')->name('dashboard');
 
     // CRUD de Productos (Web)
     Route::get('/productos', function () {
@@ -110,7 +143,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             ->values();
             
         return view('productos.index', compact('productos', 'disponiblesParaPetaco', 'categorias'));
-    })->name('productos');
+    })->middleware('permiso:productos.administrar')->name('productos');
 
     Route::post('/productos', function (Request $request) {
         $data = $request->validate([
@@ -136,7 +169,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         Producto::create($data);
 
         return redirect()->route('admin.productos')->with('success', 'Producto creado correctamente.');
-    })->name('productos.store');
+    })->middleware('permiso:productos.administrar')->name('productos.store');
 
     Route::post('/productos/{id}', function (Request $request, $id) {
         $producto = Producto::findOrFail($id);
@@ -164,14 +197,14 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $producto->update($data);
 
         return redirect()->route('admin.productos')->with('success', 'Producto actualizado correctamente.');
-    })->name('productos.update');
+    })->middleware('permiso:productos.administrar')->name('productos.update');
 
     Route::post('/productos/{id}/delete', function ($id) {
         $producto = Producto::findOrFail($id);
         CloudinaryHelper::deleteProductImage($producto);
         $producto->delete();
         return redirect()->route('admin.productos')->with('success', 'Producto eliminado correctamente.');
-    })->name('productos.delete');
+    })->middleware('permiso:productos.administrar')->name('productos.delete');
 
     // CRUD de Inventario (Web)
     Route::get('/inventario', function () {
@@ -179,7 +212,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $productos = Producto::all();
         $alertasInventario = Inventario::whereRaw('stock_inicial <= stock_minimo')->count();
         return view('inventario.index', compact('inventarios', 'productos', 'alertasInventario'));
-    })->name('inventario');
+    })->middleware('permiso:inventario.administrar')->name('inventario');
 
     Route::post('/inventario', function (Request $request) {
         $data = $request->validate([
@@ -192,7 +225,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         ]);
         Inventario::create($data);
         return redirect()->route('admin.inventario')->with('success', 'Insumo creado correctamente.');
-    })->name('inventario.store');
+    })->middleware('permiso:inventario.administrar')->name('inventario.store');
 
     Route::post('/inventario/{id}', function (Request $request, $id) {
         $inventario = Inventario::findOrFail($id);
@@ -206,13 +239,13 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         ]);
         $inventario->update($data);
         return redirect()->route('admin.inventario')->with('success', 'Insumo actualizado correctamente.');
-    })->name('inventario.update');
+    })->middleware('permiso:inventario.administrar')->name('inventario.update');
 
     Route::post('/inventario/{id}/delete', function ($id) {
         $inventario = Inventario::findOrFail($id);
         $inventario->delete();
         return redirect()->route('admin.inventario')->with('success', 'Insumo eliminado correctamente.');
-    })->name('inventario.delete');
+    })->middleware('permiso:inventario.administrar')->name('inventario.delete');
 
     // CRUD de Mesas (Web)
     Route::get('/mesas', function () {
@@ -220,14 +253,14 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             ->orderByRaw('LENGTH(nombre) ASC')
             ->orderBy('nombre', 'ASC');
             
-        if (!auth()->user()->rol || auth()->user()->rol->name !== 'admin') {
+        if (! Gate::allows('mesas.administrativas')) {
             $query->where('es_admin', false);
         }
         
         $mesas = $query->get();
         $activeCaja = \App\Models\AperturaCaja::where('estado', 'abierta')->exists();
         return view('admin_mesas.index', compact('mesas', 'activeCaja'));
-    })->name('mesas');
+    })->middleware('permiso:mesas.ver')->name('mesas');
 
     Route::post('/mesas', function (Request $request) {
         $data = $request->validate([
@@ -262,27 +295,38 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
 
         Mesa::create($data);
         return redirect()->route('admin.mesas')->with('success', 'Mesa registrada correctamente.');
-    })->name('mesas.store');
+    })->middleware('permiso:mesas.administrar')->name('mesas.store');
 
     Route::post('/mesas/{id}/delete', function ($id) {
         $mesa = Mesa::findOrFail($id);
         $mesa->delete();
         return redirect()->route('admin.mesas')->with('success', 'Mesa eliminada correctamente.');
-    })->name('mesas.delete');
+    })->middleware('permiso:mesas.administrar')->name('mesas.delete');
 
     Route::post('/mesas/{id}/verify-password', function (Request $request, $id) {
         $mesa = Mesa::findOrFail($id);
-        
+
         if (!$mesa->es_admin) {
             return response()->json(['success' => true]);
         }
-        
-        if (\Illuminate\Support\Facades\Hash::check($request->password, $mesa->password)) {
+
+        // Solo administradores pueden desbloquear mesas administrativas
+        if (! Gate::allows('mesas.administrativas')) {
+            return response()->json(['success' => false, 'message' => 'No tienes permisos para acceder a esta mesa.'], 403);
+        }
+
+        if (empty($mesa->password)) {
             return response()->json(['success' => true]);
         }
-        
+
+        if (is_string($request->password) && \Illuminate\Support\Facades\Hash::check($request->password, $mesa->password)) {
+            // El desbloqueo queda registrado en la sesión y se exige en el servidor (AccesoMesas)
+            AccesoMesas::desbloquear($request, $mesa);
+            return response()->json(['success' => true]);
+        }
+
         return response()->json(['success' => false, 'message' => 'Contraseña incorrecta'], 403);
-    })->name('mesas.verify');
+    })->middleware(['permiso:mesas.ver', 'throttle:mesa-password'])->name('mesas.verify');
 
     // Pedidos & Mesas Interaction (No endpoints)
     $renderPedidoHtml = function($mesaId) {
@@ -310,6 +354,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             return redirect()->route('admin.mesas')->with('error', 'La caja se encuentra cerrada. Debes abrir caja para gestionar pedidos.');
         }
         $mesa = Mesa::with(['latestFactura.productos.producto', 'latestFactura.productos.petacoItems.producto'])->findOrFail($id);
+        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
         $factura = $mesa->latestFactura;
         
         $items = [];
@@ -326,10 +371,11 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'items' => $items,
             'total' => $total,
         ]);
-    })->name('pedido');
+    })->middleware('permiso:pedidos.gestionar')->name('pedido');
 
     Route::post('/mesas/{id}/pedido/add', function (Request $request, $id) use ($renderPedidoHtml) {
         $mesa = Mesa::findOrFail($id);
+        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
         
         $factura = $mesa->latestFactura;
         if (!$factura || in_array(strtolower($factura->estatus), ['pagado', 'pagada'])) {
@@ -461,11 +507,14 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             return response()->json(['success' => true, 'html' => $renderPedidoHtml($id), 'message' => 'Pedido actualizado.']);
         }
         return redirect()->route('admin.pedido', ['id' => $id])->with('success', 'Pedido actualizado.');
-    })->name('pedido.add');
+    })->middleware('permiso:pedidos.gestionar')->name('pedido.add');
 
     Route::delete('/mesas/{mesaId}/pedido/item/{itemId}', function (Request $request, $mesaId, $itemId) use ($renderPedidoHtml) {
         $mesa = Mesa::findOrFail($mesaId);
         $item = ProductoXFactura::findOrFail($itemId);
+        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
+        if ((int) optional($item->factura)->mesa_id !== (int) $mesa->id) { abort(404); } // el ítem debe pertenecer a la mesa de la URL
+        if (! AccesoFacturas::puedeModificar($item->factura)) { return AutorizarPermiso::denegar(request(), AccesoFacturas::MENSAJE_PAGADA); } // facturas pagadas: solo administración
         $prodNombre = $item->producto ? $item->producto->nombre : ($item->descripcion ?? 'Producto');
         $factura = $item->factura;
         
@@ -497,11 +546,14 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             return response()->json(['success' => true, 'html' => $renderPedidoHtml($mesaId), 'message' => 'Producto eliminado.']);
         }
         return redirect()->route('admin.pedido', ['id' => $mesaId])->with('success', 'Producto eliminado.');
-    })->name('pedido.delete_item');
+    })->middleware('permiso:pedidos.gestionar')->name('pedido.delete_item');
 
     Route::post('/mesas/{mesaId}/pedido/item/{itemId}/update', function (Request $request, $mesaId, $itemId) use ($renderPedidoHtml) {
         $mesa = Mesa::findOrFail($mesaId);
         $item = ProductoXFactura::findOrFail($itemId);
+        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
+        if ((int) optional($item->factura)->mesa_id !== (int) $mesa->id) { abort(404); } // el ítem debe pertenecer a la mesa de la URL
+        if (! AccesoFacturas::puedeModificar($item->factura)) { return AutorizarPermiso::denegar(request(), AccesoFacturas::MENSAJE_PAGADA); } // facturas pagadas: solo administración
         $prodNombre = $item->producto ? $item->producto->nombre : ($item->descripcion ?? 'Producto');
         $factura = $item->factura;
         $cantidad = intval($request->input('cantidad', 1));
@@ -558,11 +610,14 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             return response()->json(['success' => true, 'html' => $renderPedidoHtml($mesaId), 'message' => 'Cantidad actualizada.']);
         }
         return redirect()->route('admin.pedido', ['id' => $mesaId])->with('success', 'Cantidad actualizada.');
-    })->name('pedido.update_item');
+    })->middleware('permiso:pedidos.gestionar')->name('pedido.update_item');
 
     Route::post('/mesas/{mesaId}/pedido/item/{itemId}/petaco-items', function (Request $request, $mesaId, $itemId) use ($renderPedidoHtml) {
         $mesa = Mesa::findOrFail($mesaId);
         $item = ProductoXFactura::with('petacoItems')->findOrFail($itemId);
+        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
+        if ((int) optional($item->factura)->mesa_id !== (int) $mesa->id) { abort(404); } // el ítem debe pertenecer a la mesa de la URL
+        if (! AccesoFacturas::puedeModificar($item->factura)) { return AutorizarPermiso::denegar(request(), AccesoFacturas::MENSAJE_PAGADA); } // facturas pagadas: solo administración
         
         $components = $request->input('components', []);
         
@@ -598,13 +653,14 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             return response()->json(['success' => true, 'html' => $renderPedidoHtml($mesaId), 'message' => 'Bebidas del petaco actualizadas.']);
         }
         return redirect()->route('admin.pedido', ['id' => $mesaId])->with('success', 'Bebidas del petaco actualizadas.');
-    })->name('pedido.update_petaco_items');
+    })->middleware('permiso:pedidos.gestionar')->name('pedido.update_petaco_items');
 
     Route::get('/mesas/{id}/checkout', function ($id) {
         if (!\App\Models\AperturaCaja::where('estado', 'abierta')->exists()) {
             return redirect()->route('admin.mesas')->with('error', 'La caja se encuentra cerrada. Debes abrir caja para realizar cobros.');
         }
         $mesa = Mesa::with(['latestFactura.productos.producto'])->findOrFail($id);
+        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
         $factura = $mesa->latestFactura;
         
         if (!$factura || in_array(strtolower($factura->estatus), ['pagado', 'pagada'])) {
@@ -625,11 +681,16 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'servicio' => $servicio,
             'total' => $total,
         ]);
-    })->name('checkout');
+    })->middleware('permiso:cobros.realizar')->name('checkout');
 
     Route::post('/mesas/{id}/checkout/pay', function (Request $request, $id) {
         $mesa = App\Models\Mesa::findOrFail($id);
+        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
         $factura = $mesa->latestFactura;
+        // Una factura ya pagada no se vuelve a cobrar ni se modifica sin permiso
+        if (! AccesoFacturas::puedeModificar($factura)) {
+            return AutorizarPermiso::denegar(request(), AccesoFacturas::MENSAJE_PAGADA);
+        }
         
         if ($factura) {
             // Update total without service fee
@@ -699,19 +760,26 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         return redirect()->route('admin.mesas')
             ->with('success', 'Factura cobrada y mesa liberada.')
             ->with('print_factura_id', $factura->id ?? null);
-    })->name('checkout.pay');
+    })->middleware('permiso:cobros.realizar')->name('checkout.pay');
 
     Route::get('/factura/{id}/pos-receipt', function ($id) {
-        $factura = Factura::with(['productos.producto', 'metodosPago'])->findOrFail($id);
+        $factura = Factura::with(['productos.producto', 'metodosPago', 'mesa'])->findOrFail($id);
+
+        // Sin permiso de alquileres solo se ven recibos POS dentro del alcance del
+        // usuario (sin mesas administrativas; cocina: solo el turno de caja abierto)
+        if (! Gate::allows('alquiler.gestionar') && ! AccesoFacturas::esVisible($factura)) {
+            return AutorizarPermiso::denegar(request(), 'No tienes permisos para ver esta factura.');
+        }
+
         return view('pos_receipt.index', compact('factura'));
-    })->name('pos.receipt');
+    })->middleware('permiso:facturas_pos.ver')->name('pos.receipt');
 
     // CRUD de Usuarios (Web)
     Route::get('/users', function () {
         $users = User::with('role')->get();
         $roles = Role::all();
         return view('users.index', compact('users', 'roles'));
-    })->name('users');
+    })->middleware('permiso:usuarios.administrar')->name('users');
 
     Route::post('/users', function (Request $request) {
         $data = $request->validate([
@@ -723,7 +791,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $data['password'] = Hash::make($data['password']);
         User::create($data);
         return redirect()->route('admin.users')->with('success', 'Usuario creado correctamente.');
-    })->name('users.store');
+    })->middleware('permiso:usuarios.administrar')->name('users.store');
 
     Route::post('/users/{id}', function (Request $request, $id) {
         $user = User::findOrFail($id);
@@ -738,46 +806,73 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         } else {
             unset($data['password']);
         }
-        $user->update($data);
+
+        $bloqueado = DB::transaction(function () use ($user, $data) {
+            if (ProteccionAdministradores::bloqueaCambioDeRol($user, $data['role_id'])) {
+                return true;
+            }
+            $user->update($data);
+            return false;
+        });
+        if ($bloqueado) {
+            return redirect()->route('admin.users')->with('acceso_denegado', ProteccionAdministradores::MENSAJE);
+        }
+
         return redirect()->route('admin.users')->with('success', 'Usuario actualizado correctamente.');
-    })->name('users.update');
+    })->middleware('permiso:usuarios.administrar')->name('users.update');
 
     Route::post('/users/{id}/delete', function ($id) {
         $user = User::findOrFail($id);
-        $user->delete();
+        $bloqueado = DB::transaction(function () use ($user) {
+            if (ProteccionAdministradores::bloqueaEliminacion($user)) {
+                return true;
+            }
+            $user->delete();
+            return false;
+        });
+        if ($bloqueado) {
+            return redirect()->route('admin.users')->with('acceso_denegado', ProteccionAdministradores::MENSAJE);
+        }
         return redirect()->route('admin.users')->with('success', 'Usuario eliminado correctamente.');
-    })->name('users.delete');
+    })->middleware('permiso:usuarios.administrar')->name('users.delete');
 
     // CRUD de Roles (Web)
     Route::get('/roles', function () {
         $roles = Role::all();
         return view('roles.index', compact('roles'));
-    })->name('roles');
+    })->middleware('permiso:roles.administrar')->name('roles');
 
     Route::post('/roles', function (Request $request) {
         $data = $request->validate([
-            'name' => 'required|string|max:255',
+            'name' => 'required|string|max:255|unique:roles,name',
             'description' => 'nullable|string',
         ]);
         Role::create($data);
         return redirect()->route('admin.roles')->with('success', 'Rol creado correctamente.');
-    })->name('roles.store');
+    })->middleware('permiso:roles.administrar')->name('roles.store');
 
     Route::post('/roles/{id}', function (Request $request, $id) {
         $role = Role::findOrFail($id);
         $data = $request->validate([
-            'name' => 'required|string|max:255',
+            'name' => 'required|string|max:255|unique:roles,name,'.$role->id,
             'description' => 'nullable|string',
         ]);
+        // Los roles del sistema no se pueden renombrar: la autorización depende de su nombre
+        if (Roles::esDeSistema($role->name) && strtolower(trim($data['name'])) !== strtolower(trim($role->name))) {
+            return redirect()->route('admin.roles')->with('acceso_denegado', 'Los roles del sistema (admin, cocina, mesero) no se pueden renombrar.');
+        }
         $role->update($data);
         return redirect()->route('admin.roles')->with('success', 'Rol actualizado correctamente.');
-    })->name('roles.update');
+    })->middleware('permiso:roles.administrar')->name('roles.update');
 
     Route::post('/roles/{id}/delete', function ($id) {
         $role = Role::findOrFail($id);
+        if (Roles::esDeSistema($role->name)) {
+            return redirect()->route('admin.roles')->with('acceso_denegado', 'Los roles del sistema (admin, cocina, mesero) no se pueden eliminar.');
+        }
         $role->delete();
         return redirect()->route('admin.roles')->with('success', 'Rol eliminado correctamente.');
-    })->name('roles.delete');
+    })->middleware('permiso:roles.administrar')->name('roles.delete');
 
     Route::get('/reportes', function (Request $request) {
         $periodo = $request->input('periodo', 'diario');
@@ -958,7 +1053,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'totalCategorySum',
             'cajasCerradas'
         ));
-    })->name('reportes');
+    })->middleware('permiso:reportes.ver')->name('reportes');
 
     Route::get('/reportes/exportar', function (Request $request) {
         $periodo = $request->input('periodo', 'diario');
@@ -1035,7 +1130,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         };
 
         return response()->stream($callback, 200, $headers);
-    })->name('reportes.exportar');
+    })->middleware('permiso:reportes.ver')->name('reportes.exportar');
 
     Route::get('/alquiler', function (Request $request) {
         $max = DB::table('facturas')->where('tipo', 'evento')->select(DB::raw('MAX(CAST(numero_orden AS UNSIGNED)) as max'))->value('max');
@@ -1073,7 +1168,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'products' => $products,
             'mesa_id' => $request->query('mesa_id'),
         ]);
-    })->name('alquiler');
+    })->middleware('permiso:alquiler.gestionar')->name('alquiler');
 
     Route::get('/alquiler/{id}/edit', function ($id) {
         if (auth()->user()?->rol?->name === 'cocina') {
@@ -1109,22 +1204,26 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'metodos' => $metodos,
             'products' => $products,
         ]);
-    })->name('alquiler.edit');
+    })->middleware('permiso:alquiler.gestionar')->name('alquiler.edit');
 
     Route::get('/alquiler/list', function (Request $request) {
         $query = Factura::query();
-        
-        if ($request->filled('tipo') && $request->tipo !== 'todos') {
+
+        if (! Gate::allows('alquiler.gestionar')) {
+            // Sin permiso de alquileres: solo facturas POS de su alcance
+            // (sin mesas administrativas; cocina: solo el turno de caja abierto)
+            $query = AccesoFacturas::posVisibles();
+        } elseif ($request->filled('tipo') && $request->tipo !== 'todos') {
             $query->where('tipo', $request->tipo);
         }
         
         $facturas = $query->orderBy('fecha', 'desc')->orderBy('id', 'desc')->paginate(20);
         $mesas = Mesa::orderBy('nombre')->get();
         return view('admin_alquiler_list.index', compact('facturas', 'mesas'));
-    })->name('alquiler.list');
+    })->middleware('permiso:facturas_pos.ver')->name('alquiler.list');
 
-    Route::post('/alquiler/store', [AlquilerController::class, 'store'])->name('alquiler.store');
-    Route::post('/alquiler/update', [AlquilerController::class, 'update'])->name('alquiler.update');
+    Route::post('/alquiler/store', [AlquilerController::class, 'store'])->middleware('permiso:alquiler.gestionar')->name('alquiler.store');
+    Route::post('/alquiler/update', [AlquilerController::class, 'update'])->middleware('permiso:alquiler.gestionar')->name('alquiler.update');
 
     Route::delete('/alquiler/{id}', function ($id) {
         if (auth()->user()?->rol?->name === 'cocina') {
@@ -1134,7 +1233,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         \App\Models\MetodoPago::where('factura_id', $id)->delete();
         Factura::destroy($id);
         return redirect()->route('admin.alquiler.list')->with('status', 'Factura eliminada');
-    })->name('alquiler.delete');
+    })->middleware('permiso:facturas.eliminar')->name('alquiler.delete');
 
     // Cocina (Web)
     Route::get('/cocina', function (Request $request) {
@@ -1146,7 +1245,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             return view('cocina.partials.list', compact('orders'));
         }
         return view('cocina.index', compact('orders'));
-    })->name('cocina');
+    })->middleware('permiso:cocina.gestionar')->name('cocina');
 
     Route::post('/cocina/item/{id}/status', function (Request $request, $id) {
         $pxf = App\Models\ProductoXFactura::findOrFail($id);
@@ -1168,12 +1267,12 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         }
         
         return redirect()->route('admin.cocina')->with('success', 'Estatus del producto actualizado.');
-    })->name('cocina.item.status');
+    })->middleware('permiso:cocina.gestionar')->name('cocina.item.status');
 
     // Caja web views and actions
-    Route::get('/caja', [CajaController::class, 'index'])->name('caja');
-    Route::post('/caja/apertura', [CajaController::class, 'apertura'])->name('caja.apertura');
-    Route::post('/caja/cierre', [CajaController::class, 'cierre'])->name('caja.cierre');
+    Route::get('/caja', [CajaController::class, 'index'])->middleware('permiso:caja.operar')->name('caja');
+    Route::post('/caja/apertura', [CajaController::class, 'apertura'])->middleware('permiso:caja.abrir_cerrar')->name('caja.apertura');
+    Route::post('/caja/cierre', [CajaController::class, 'cierre'])->middleware('permiso:caja.abrir_cerrar')->name('caja.cierre');
 });
 
 // Redirect to dashboard (compatibility)
@@ -1218,4 +1317,4 @@ Route::middleware('auth')->post('/alquiler/caja/preload', function (Request $req
         'success' => true,
         'redirect' => route('admin.caja')
     ]);
-})->name('alquiler.caja.preload');
+})->middleware('permiso:caja.operar')->name('alquiler.caja.preload');
