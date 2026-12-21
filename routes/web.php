@@ -117,16 +117,14 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $topProducto = null;
         $topProductoQty = 0;
         if (Gate::allows('ventas.consultar')) {
-            $ventasDia = Factura::whereDate('fecha', today())
-                ->whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA)
-                ->sum('monto_total');
-
-            $topProductoObj = ProductoXFactura::select('producto_id', DB::raw('SUM(cantidad) as total_qty'))
-                ->groupBy('producto_id')
-                ->orderByDesc('total_qty')
-                ->first();
-            $topProducto = $topProductoObj ? (Producto::find($topProductoObj->producto_id)->nombre ?? 'Ninguno') : 'Ninguno';
-            $topProductoQty = $topProductoObj ? $topProductoObj->total_qty : 0;
+            // Misma fuente que el reporte "Diario": ventas POS cobradas hoy. Antes
+            // sumaba por la columna "fecha" e incluía alquileres, y el producto
+            // más vendido contaba pedidos pendientes y alquileres de todo el historial.
+            $reporteHoy = \App\Support\Reportes\ReporteVentas::desdeRequest(new Request(['periodo' => 'diario']));
+            $ventasDia = $reporteHoy->resumen()['ventas'] / 100;
+            $topProductoObj = $reporteHoy->productos()->first();
+            $topProducto = $topProductoObj->nombre ?? 'Ninguno';
+            $topProductoQty = $topProductoObj ? (int) $topProductoObj->total_qty : 0;
         }
         
         // Count low stock alerts
@@ -761,256 +759,120 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         return redirect()->route('admin.roles')->with('success', 'Rol eliminado correctamente.');
     })->middleware('permiso:roles.administrar')->name('roles.delete');
 
+    /*
+     * Reportes de ventas (etapa 04): todas las cifras salen de
+     * App\Support\Reportes\ReporteVentas, la misma fuente que el dashboard y el
+     * CSV. Ventas POS por fecha de cobro (o turno), métodos de pago netos de
+     * cambio, alquileres aparte y personal según los datos registrados.
+     */
     Route::get('/reportes', function (Request $request) {
-        $periodo = $request->input('periodo', 'diario');
-        $fechaSelect = $request->input('fecha');
-        $fechaInicio = $request->input('fecha_inicio');
-        $fechaFin = $request->input('fecha_fin');
-        
-        $queryFilter = function($query) use ($periodo, $fechaSelect, $fechaInicio, $fechaFin) {
-            if ($fechaInicio && $fechaFin) {
-                return $query->whereBetween('facturas.created_at', [
-                    \Carbon\Carbon::parse($fechaInicio),
-                    \Carbon\Carbon::parse($fechaFin)
-                ]);
-            }
-            if ($fechaSelect) {
-                return $query->whereDate('facturas.created_at', $fechaSelect);
-            }
-            if ($periodo === 'diario') {
-                return $query->whereDate('facturas.created_at', today());
-            } elseif ($periodo === 'semanal') {
-                return $query->where('facturas.created_at', '>=', today()->subDays(7));
-            } elseif ($periodo === 'mensual') {
-                return $query->where('facturas.created_at', '>=', today()->subDays(30));
-            } elseif ($periodo === 'anual') {
-                return $query->whereYear('facturas.created_at', today()->year);
-            }
-            return $query;
-        };
+        $reporte = \App\Support\Reportes\ReporteVentas::desdeRequest($request);
+        $resumen = $reporte->resumen();
+        $pesos = fn (int $centavos) => $centavos / 100;
 
-        // 1. Bento Grid: Sales Volume Metrics
-        $salesQuery = Factura::whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA);
-        $salesQuery = $queryFilter($salesQuery);
-        $ventasTotales = $salesQuery->sum('monto_total');
+        $productsSold = $reporte->productos();
+        $categories = $reporte->categorias();
+        $afluencia = $reporte->afluencia();
 
-        $pedidosQuery = Factura::whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA);
-        $pedidosQuery = $queryFilter($pedidosQuery);
-        $pedidosCompletados = $pedidosQuery->count();
-
-        $ticketPromedio = $pedidosCompletados > 0 ? ($ventasTotales / $pedidosCompletados) : 0;
-
-        $productosQuery = ProductoXFactura::join('facturas', 'productosxfactura.factura_id', '=', 'facturas.id')
-            ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
-        $productosQuery = $queryFilter($productosQuery);
-        $productosVendidos = $productosQuery->sum('productosxfactura.cantidad');
-
-        // 2. Products Sold Detail Query (Sorted by total sold)
-        $productsSoldQuery = ProductoXFactura::join('facturas', 'productosxfactura.factura_id', '=', 'facturas.id')
-            ->join('productos', 'productosxfactura.producto_id', '=', 'productos.id')
-            ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
-        $productsSoldQuery = $queryFilter($productsSoldQuery);
-        $productsSold = $productsSoldQuery->select(
-                'productos.nombre',
-                'productos.categoria',
-                DB::raw('SUM(productosxfactura.cantidad) as total_qty'),
-                DB::raw('SUM(productosxfactura.cantidad * productosxfactura.precio_unitario) as total_revenue')
-            )
-            ->groupBy('productos.id', 'productos.nombre', 'productos.categoria')
-            ->orderByDesc('total_qty')
-            ->get();
-
-        $cancellationRate = 2.5; // Mock/Fixed standard
-
-        // 3. Payment Methods Breakdown
-        $paymentQuery = \App\Models\MetodoPago::join('facturas', 'metodos_pago.factura_id', '=', 'facturas.id')
-            ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
-        $paymentQuery = $queryFilter($paymentQuery);
-        $metodosRaw = $paymentQuery->select('metodos_pago.metodo', DB::raw('SUM(metodos_pago.valor) as total'))
-            ->groupBy('metodos_pago.metodo')
-            ->get();
-
-        $metodosPago = [
-            'tarjeta' => 0,
-            'efectivo' => 0,
-            'yape_plin' => 0,
-        ];
-        foreach ($metodosRaw as $mr) {
-            $m = strtolower($mr->metodo);
-            $val = floatval($mr->total);
-            if (str_contains($m, 'tarjeta') || str_contains($m, 'pos') || str_contains($m, 'visa') || str_contains($m, 'mastercard')) {
-                $metodosPago['tarjeta'] += $val;
-            } elseif (str_contains($m, 'efectivo')) {
-                $metodosPago['efectivo'] += $val;
-            } else {
-                $metodosPago['yape_plin'] += $val;
-            }
-        }
-        $totalMetodosSum = array_sum($metodosPago);
-
-        // 4. Afluencia por Horas (Hourly distribution)
-        $trafficQuery = Factura::whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA);
-        $trafficQuery = $queryFilter($trafficQuery);
-        $trafficData = $trafficQuery->select(DB::raw('HOUR(created_at) as hour'), DB::raw('COUNT(*) as count'))
-            ->groupBy(DB::raw('HOUR(created_at)'))
-            ->pluck('count', 'hour')
-            ->toArray();
-
-        $hours = [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
-        $afluencia = [];
-        foreach ($hours as $h) {
-            $afluencia[$h] = $trafficData[$h] ?? 0;
-        }
-        $maxTraffic = count($afluencia) > 0 ? max($afluencia) : 0;
-
-        // 5. Staff Performance
-        $staff = \App\Models\User::all();
-        $staffStats = [];
-        foreach ($staff as $u) {
-            $staffStats[$u->id] = [
-                'name' => $u->name,
-                'initials' => strtoupper(substr($u->name, 0, 2)),
-                'orders_count' => 0,
-                'total_billed' => 0,
-            ];
-        }
-        $ordersQuery = Factura::whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA);
-        $ordersQuery = $queryFilter($ordersQuery);
-        $orders = $ordersQuery->get();
-        if ($staff->count() > 0) {
-            foreach ($orders as $ord) {
-                $assignedStaffIndex = $ord->id % $staff->count();
-                $assignedUser = $staff[$assignedStaffIndex];
-                $staffStats[$assignedUser->id]['orders_count']++;
-                $staffStats[$assignedUser->id]['total_billed'] += $ord->monto_total;
-            }
-        }
-        uasort($staffStats, function($a, $b) {
-            return $b['total_billed'] <=> $a['total_billed'];
-        });
-
-        // 6. Categorías Más Vendidas
-        $categoriesQuery = ProductoXFactura::join('facturas', 'productosxfactura.factura_id', '=', 'facturas.id')
-            ->join('productos', 'productosxfactura.producto_id', '=', 'productos.id')
-            ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
-        $categoriesQuery = $queryFilter($categoriesQuery);
-        $categories = $categoriesQuery->select('productos.categoria', DB::raw('SUM(productosxfactura.cantidad * productosxfactura.precio_unitario) as total'))
-            ->groupBy('productos.categoria')
-            ->orderByDesc('total')
-            ->get();
-        $totalCategorySum = $categories->sum('total');
-
-        // 7. Cierres de caja en el período/día seleccionado
-        $cajasQuery = \App\Models\AperturaCaja::where('estado', 'cerrada');
-        if ($fechaInicio && $fechaFin) {
-            $cajasQuery->whereBetween('fecha_cierre', [
-                \Carbon\Carbon::parse($fechaInicio)->startOfDay(),
-                \Carbon\Carbon::parse($fechaFin)->endOfDay()
-            ]);
-        } elseif ($fechaSelect) {
-            $cajasQuery->whereDate('fecha_cierre', $fechaSelect);
-        } elseif ($periodo === 'diario') {
-            $cajasQuery->whereDate('fecha_cierre', today());
-        } elseif ($periodo === 'semanal') {
-            $cajasQuery->where('fecha_cierre', '>=', today()->subDays(7));
-        } elseif ($periodo === 'mensual') {
-            $cajasQuery->where('fecha_cierre', '>=', today()->subDays(30));
-        } elseif ($periodo === 'anual') {
-            $cajasQuery->whereYear('fecha_cierre', today()->year);
-        }
-        $cajasCerradas = $cajasQuery->orderByDesc('fecha_cierre')->get();
-
-        return view('reportes.index', compact(
-            'periodo',
-            'fechaSelect',
-            'fechaInicio',
-            'fechaFin',
-            'ventasTotales',
-            'pedidosCompletados',
-            'ticketPromedio',
-            'productosVendidos',
-            'productsSold',
-            'cancellationRate',
-            'metodosPago',
-            'totalMetodosSum',
-            'afluencia',
-            'maxTraffic',
-            'staffStats',
-            'categories',
-            'totalCategorySum',
-            'cajasCerradas'
-        ));
+        return view('reportes.index', [
+            'periodo' => $reporte->periodo,
+            'fechaSelect' => $request->input('fecha'),
+            'fechaInicio' => $request->input('fecha_inicio'),
+            'fechaFin' => $request->input('fecha_fin'),
+            'turnoId' => $reporte->turno?->id,
+            'etiquetaFiltro' => $reporte->etiqueta,
+            'parametrosFiltro' => \App\Support\Reportes\ReporteVentas::parametros($request),
+            'turnosRecientes' => \App\Models\AperturaCaja::orderByDesc('id')->limit(30)->get(['id', 'fecha_apertura', 'fecha_cierre', 'estado']),
+            'ventasTotales' => $pesos($resumen['ventas']),
+            'pedidosCompletados' => $resumen['pedidos'],
+            'ticketPromedio' => $pesos($resumen['ticket_promedio']),
+            'productosVendidos' => $resumen['productos'],
+            'productsSold' => $productsSold,
+            'metodosPago' => [
+                'efectivo_recibido' => $pesos($resumen['efectivo_recibido']),
+                'cambio' => $pesos($resumen['cambio']),
+                'efectivo' => $pesos($resumen['efectivo_neto']),
+                'tarjeta' => $pesos($resumen['tarjeta']),
+                'qr' => $pesos($resumen['qr']),
+            ],
+            'totalMetodosSum' => $pesos($resumen['total_metodos']),
+            'alquileres' => $reporte->alquileres(),
+            'afluencia' => $afluencia,
+            'maxTraffic' => max($afluencia),
+            'personal' => $reporte->personal(),
+            'categories' => $categories,
+            'totalCategorySum' => $categories->sum('total'),
+            'cajasCerradas' => $reporte->cierres(),
+        ]);
     })->middleware('permiso:reportes.ver')->name('reportes');
 
     Route::get('/reportes/exportar', function (Request $request) {
-        $periodo = $request->input('periodo', 'diario');
-        $fechaSelect = $request->input('fecha');
-        $fechaInicio = $request->input('fecha_inicio');
-        $fechaFin = $request->input('fecha_fin');
-        
-        $queryFilter = function($query) use ($periodo, $fechaSelect, $fechaInicio, $fechaFin) {
-            if ($fechaInicio && $fechaFin) {
-                return $query->whereBetween('facturas.created_at', [
-                    \Carbon\Carbon::parse($fechaInicio),
-                    \Carbon\Carbon::parse($fechaFin)
-                ]);
-            }
-            if ($fechaSelect) {
-                return $query->whereDate('facturas.created_at', $fechaSelect);
-            }
-            if ($periodo === 'diario') {
-                return $query->whereDate('facturas.created_at', today());
-            } elseif ($periodo === 'semanal') {
-                return $query->where('facturas.created_at', '>=', today()->subDays(7));
-            } elseif ($periodo === 'mensual') {
-                return $query->where('facturas.created_at', '>=', today()->subDays(30));
-            } elseif ($periodo === 'anual') {
-                return $query->whereYear('facturas.created_at', today()->year);
-            }
-            return $query;
-        };
+        $reporte = \App\Support\Reportes\ReporteVentas::desdeRequest($request);
+        $R = \App\Support\Reportes\ReporteVentas::class;
 
-        $ordersQuery = Factura::with(['mesa', 'productos'])
-            ->whereIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA);
-        $ordersQuery = $queryFilter($ordersQuery);
-        $orders = $ordersQuery->get();
+        $facturas = $reporte->facturas()
+            ->leftJoin('mesas', 'mesas.id', '=', 'facturas.mesa_id')
+            ->leftJoin('users as tomador', 'tomador.id', '=', 'facturas.creado_por')
+            ->leftJoin('users as cajero', 'cajero.id', '=', 'facturas.cobrado_por')
+            ->select('facturas.*', 'mesas.nombre as mesa_nombre', 'tomador.name as tomado_por', 'cajero.name as cobrado_por_nombre')
+            ->orderBy(DB::raw($R::FECHA_SQL))
+            ->orderBy('facturas.id')
+            ->get();
 
-        if ($fechaInicio && $fechaFin) {
-            $filename = "reporte_ventas_{$fechaInicio}_a_{$fechaFin}.csv";
-        } else {
-            $filename = $fechaSelect ? "reporte_ventas_{$fechaSelect}.csv" : "reporte_ventas_{$periodo}_" . date('Ymd_His') . ".csv";
+        $ids = $facturas->pluck('id');
+        $cantidades = ProductoXFactura::whereIn('factura_id', $ids)->groupBy('factura_id')->selectRaw('factura_id, SUM(cantidad) as total')->pluck('total', 'factura_id');
+        $pagos = [];
+        foreach (\App\Models\MetodoPago::whereIn('factura_id', $ids)->get(['factura_id', 'metodo', 'valor']) as $pago) {
+            $metodo = \App\Support\Caja\MetodosPago::clasificar($pago->metodo);
+            $pagos[$pago->factura_id][$metodo] = ($pagos[$pago->factura_id][$metodo] ?? 0) + \App\Support\Dinero::desdeBaseDeDatos($pago->getRawOriginal('valor'));
         }
 
+        $sufijo = match ($reporte->periodo) {
+            'turno' => 'turno_'.$reporte->turno->id,
+            'rango' => $reporte->desde->format('Ymd_Hi').'_a_'.$reporte->hasta->format('Ymd_Hi'),
+            'fecha' => $reporte->desde->format('Y-m-d'),
+            default => $reporte->periodo.'_'.now()->format('Ymd_His'),
+        };
+
         $headers = [
-            "Content-type"        => "text/csv",
-            "Content-Disposition" => "attachment; filename={$filename}",
-            "Pragma"              => "no-cache",
-            "Cache-Control"       => "must-revalidate, post-check=0, pre-check=0",
-            "Expires"             => "0"
+            'Content-type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => "attachment; filename=reporte_ventas_{$sufijo}.csv",
+            'Pragma' => 'no-cache',
+            'Cache-Control' => 'must-revalidate, post-check=0, pre-check=0',
+            'Expires' => '0',
         ];
 
-        $columns = ['ID Pedido', 'Nro. Orden', 'Fecha/Hora', 'Mesa', 'Estatus', 'Cant. Productos', 'Monto Total'];
+        $columnas = ['ID Pedido', 'Nro. Orden', 'Creado', 'Cobrado', 'Turno de caja', 'Mesa', 'Estatus', 'Cant. Productos',
+            'Monto Total', 'Efectivo recibido', 'Cambio', 'Efectivo neto', 'Tarjeta', 'QR', 'Tomado por', 'Cobrado por'];
 
-        $callback = function() use($orders, $columns) {
+        $callback = function () use ($facturas, $columnas, $cantidades, $pagos, $R) {
             $file = fopen('php://output', 'w');
-            
-            // Add UTF-8 BOM for Excel compliance in Spanish locale
-            fprintf($file, chr(0xEF).chr(0xBB).chr(0xBF));
-            
-            fputcsv($file, $columns, ';');
+            fprintf($file, chr(0xEF).chr(0xBB).chr(0xBF)); // BOM UTF-8 para Excel
+            fputcsv($file, $columnas, ';');
 
-            foreach ($orders as $ord) {
-                $row = [
-                    $ord->id,
-                    $ord->numero_orden ?? 'N/A',
-                    $ord->created_at ? $ord->created_at->format('Y-m-d H:i:s') : $ord->fecha,
-                    $ord->mesa->nombre ?? ('Mesa ' . $ord->mesa_id),
-                    $ord->estatus,
-                    $ord->productos->sum('cantidad'),
-                    $ord->monto_total
-                ];
-
-                fputcsv($file, $row, ';');
+            $dec = fn (int $c) => \App\Support\Dinero::aDecimal($c);
+            foreach ($facturas as $f) {
+                $p = $pagos[$f->id] ?? [];
+                $efectivo = $p['efectivo'] ?? 0;
+                $cambio = \App\Support\Dinero::desdeBaseDeDatos($f->cambio);
+                fputcsv($file, array_map([$R, 'celdaCsv'], [
+                    $f->id,
+                    $f->numero_orden ?? 'N/A',
+                    $R::fechaODato($f->created_at),
+                    $R::fechaODato($f->pagada_at),
+                    $f->apertura_caja_id ? '#'.$f->apertura_caja_id : $R::NO_DISPONIBLE,
+                    $f->mesa_nombre ?? ($f->mesa_id ? 'Mesa '.$f->mesa_id : 'Venta directa'),
+                    $f->estatus,
+                    (int) ($cantidades[$f->id] ?? 0),
+                    $dec(\App\Support\Dinero::desdeBaseDeDatos($f->monto_total)),
+                    $dec($efectivo),
+                    $dec($cambio),
+                    $dec($efectivo - $cambio),
+                    $dec($p['tarjeta'] ?? 0),
+                    $dec($p['qr'] ?? 0),
+                    $f->tomado_por ?? $R::NO_DISPONIBLE,
+                    $f->cobrado_por_nombre ?? $R::NO_DISPONIBLE,
+                ]), ';');
             }
 
             fclose($file);
@@ -1020,9 +882,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     })->middleware('permiso:reportes.ver')->name('reportes.exportar');
 
     Route::get('/alquiler', function (Request $request) {
-        $max = DB::table('facturas')->where('tipo', 'evento')->select(DB::raw('MAX(CAST(numero_orden AS UNSIGNED)) as max'))->value('max');
-        $next = $max ? intval($max) + 1 : 1;
-        $nextStr = str_pad($next, 4, '0', STR_PAD_LEFT);
+        $nextStr = \App\Support\Consecutivos::vistaPrevia('evento'); // vista previa; el número real se asigna al guardar
 
         $factura = null;
         $items = [];
@@ -1061,9 +921,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         if (auth()->user()?->rol?->name === 'cocina') {
             abort(403, 'Acción no autorizada.');
         }
-        $max = DB::table('facturas')->where('tipo', 'evento')->select(DB::raw('MAX(CAST(numero_orden AS UNSIGNED)) as max'))->value('max');
-        $next = $max ? intval($max) + 1 : 1;
-        $nextStr = str_pad($next, 4, '0', STR_PAD_LEFT);
+        $nextStr = \App\Support\Consecutivos::vistaPrevia('evento'); // vista previa; el número real se asigna al guardar
 
         $factura = Factura::with(['productos', 'metodosPago'])->find($id);
         $items = [];

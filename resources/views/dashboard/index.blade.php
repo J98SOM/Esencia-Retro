@@ -54,7 +54,7 @@
         @can('ventas.consultar')
         <div class="bg-surface-container-low p-6 rounded-xl relative overflow-hidden group">
             <div class="relative z-10">
-                <p class="font-['Inter'] uppercase tracking-widest text-[10px] text-slate-500 mb-4">Producto Más Vendido</p>
+                <p class="font-['Inter'] uppercase tracking-widest text-[10px] text-slate-500 mb-4">Producto Más Vendido (hoy)</p>
                 <h3 class="text-xl font-bold text-white leading-tight truncate" title="{{ $topProducto }}">{{ $topProducto }}</h3>
                 <p class="text-on-surface-variant text-sm mt-1">{{ $topProductoQty }} unidades</p>
             </div>

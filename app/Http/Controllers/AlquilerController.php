@@ -5,199 +5,124 @@ namespace App\Http\Controllers;
 use App\Models\Factura;
 use App\Models\MetodoPago;
 use App\Models\ProductoXFactura;
-use App\Models\RealtimeEvent;
+use App\Support\Alquiler\FacturaAlquiler;
+use App\Support\Consecutivos;
+use App\Support\EstadoFactura;
+use App\Support\Notificar;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 
+/**
+ * Facturas de alquiler (eventos). Reglas en App\Support\Alquiler\FacturaAlquiler:
+ * siempre tipo "evento" con su consecutivo, total calculado en el servidor,
+ * estatus explícito y transacción única (ítems, inventario y pagos).
+ */
 class AlquilerController extends Controller
 {
+    /** Extrae el objeto invoice (cadena JSON, arreglo o cuerpo JSON). */
+    private function invoiceDe(Request $request): array
+    {
+        $entrada = $request->input('invoice');
+        if (is_array($entrada)) {
+            return $entrada;
+        }
+        if (is_string($entrada) && $entrada !== '') {
+            $decodificado = json_decode($entrada, true);
+            if (is_array($decodificado)) {
+                return is_array($decodificado['invoice'] ?? null) ? $decodificado['invoice'] : $decodificado;
+            }
+
+            return [];
+        }
+        if ($request->isJson()) {
+            $cuerpo = $request->json()->all();
+
+            return is_array($cuerpo['invoice'] ?? null) ? $cuerpo['invoice'] : (is_array($cuerpo) ? $cuerpo : []);
+        }
+
+        return [];
+    }
+
+    private function datosCliente(array $invoice, ?Factura $actual = null): array
+    {
+        $texto = fn ($valor, $anterior, int $max = 255) => $valor === null ? $anterior : mb_substr(trim((string) $valor), 0, $max);
+        $cliente = is_array($invoice['cliente'] ?? null) ? $invoice['cliente'] : [];
+
+        return [
+            'fecha' => $invoice['fecha'] ?? ($actual?->fecha ?? now()->toDateString()),
+            'persona' => $texto($cliente['nombre'] ?? null, $actual?->persona),
+            'nit' => $texto($cliente['nit'] ?? null, $actual?->nit),
+            'direccion' => $texto($cliente['direccion'] ?? null, $actual?->direccion),
+            'telefono' => $texto($cliente['telefono'] ?? null, $actual?->telefono),
+            'ciudad' => $texto($cliente['ciudad'] ?? null, $actual?->ciudad),
+            'orden_compra' => $texto($invoice['orden_compra'] ?? null, $actual?->orden_compra),
+            'observaciones' => $texto($invoice['observaciones'] ?? null, $actual?->observaciones, 5000),
+        ];
+    }
+
     /**
-     * Store a new invoice (factura) with items and payment methods.
-     * Expects a JSON `invoice` payload (same structure as the frontend).
+     * Crea una factura de alquiler. Antes aceptaba cualquier "tipo" (incluso
+     * "pos"), guardaba el total enviado por el cliente y el valor del pago en NULL.
      */
     public function store(Request $request)
     {
-        $invoiceInput = $request->input('invoice');
-        $invoice = [];
-
-        // Accept either a JSON string or an already-decoded array from the frontend.
-        if (is_array($invoiceInput)) {
-            $invoice = $invoiceInput;
-        } elseif (is_string($invoiceInput) && $invoiceInput !== '') {
-            $decoded = json_decode($invoiceInput, true);
-            if (is_array($decoded)) {
-                if (array_key_exists('invoice', $decoded) && is_array($decoded['invoice'])) {
-                    $invoice = $decoded['invoice'];
-                } else {
-                    $invoice = $decoded;
-                }
-            }
-        } elseif ($request->isJson()) {
-            // In case the client sent a JSON body. Accept both formats:
-            // { "invoice": { ... } }  OR  { ...items... } (raw invoice)
-            $payload = $request->json()->all();
-            if (is_array($payload) && ! empty($payload)) {
-                if (array_key_exists('invoice', $payload) && is_array($payload['invoice'])) {
-                    $invoice = $payload['invoice'];
-                } else {
-                    $invoice = $payload;
-                }
-            }
-        }
-
-        if (empty($invoice)) {
+        $invoice = $this->invoiceDe($request);
+        if ($invoice === []) {
             return response()->json(['message' => 'Invoice payload missing'], 422);
         }
 
-        // If frontend sent factura_id, delegate to update() to avoid creating duplicates
+        // Con factura_id es una edición, no una factura nueva
         if (! empty($invoice['factura_id'])) {
             return $this->update($request);
         }
 
-        DB::beginTransaction();
-        try {
-            // Determine and reserve the next consecutive invoice number inside the transaction
-            $tipo = $invoice['tipo'] ?? 'evento';
-            $max = DB::table('facturas')->where('tipo', $tipo)->select(DB::raw('MAX(CAST(numero_orden AS UNSIGNED)) as max'))->lockForUpdate()->value('max');
-            $next = $max ? intval($max) + 1 : 1;
-            $numeroOrden = str_pad($next, 4, '0', STR_PAD_LEFT);
-
-            // Create factura with the specified tipo (defaults to 'evento')
-            $factura = Factura::create([
-                'tipo' => $tipo,
-                'numero_orden' => $numeroOrden,
-                'fecha' => $invoice['fecha'] ?? now()->toDateString(),
-                'persona' => $invoice['cliente']['nombre'] ?? null,
-                'nit' => $invoice['cliente']['nit'] ?? null,
-                'direccion' => $invoice['cliente']['direccion'] ?? null,
-                'telefono' => $invoice['cliente']['telefono'] ?? null,
-                'ciudad' => $invoice['cliente']['ciudad'] ?? null,
-                'orden_compra' => $invoice['orden_compra'] ?? null,
-                'observaciones' => $invoice['observaciones'] ?? null,
-                'mesa_id' => $invoice['mesa_id'] ?? null,
-                'estatus' => $invoice['estatus'] ?? 'pagada',
-                'monto_total' => $invoice['total'] ?? 0,
-                'cambio' => $invoice['cambio'] ?? 0,
-            ]);
-
-            // Items
-            // Items
-            if (! empty($invoice['items']) && is_array($invoice['items'])) {
-                Log::info('AlquilerController: items payload received', ['items' => $invoice['items']]);
-                // Determine if producto_id column allows NULL in this DB
-                $productoIdAllowsNull = true;
-                try {
-                    $col = DB::select("SHOW COLUMNS FROM productosxfactura WHERE Field = 'producto_id'");
-                    if (! empty($col)) {
-                        $col = (array) $col[0];
-                        $productoIdAllowsNull = (strtoupper($col['Null'] ?? 'YES') === 'YES');
-                    }
-                } catch (\Throwable$e) {
-                    // ignore and assume nullable
-                }
-
-                $hasDescripcion = Schema::hasColumn('productosxfactura', 'descripcion');
-
-                $insertData = [];
-                $now = now();
-                foreach ($invoice['items'] as $it) {
-                    // If frontend doesn't provide producto_id, skip or fallback
-                    $data = [
-                        'producto_id' => $it['producto_id'] ?? null,
-                        'factura_id' => $factura->id,
-                        'cantidad' => $it['cant'] ?? ($it['cantidad'] ?? 0),
-                        'precio_unitario' => $it['precio'] ?? ($it['precio_unitario'] ?? 0),
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ];
-                    // Normalize producto_id: treat empty string or non-numeric as null
-                    if (array_key_exists('producto_id', $it)) {
-                        $pid = $it['producto_id'];
-                        if ($pid === '' || $pid === null) {
-                            $data['producto_id'] = null;
-                        } elseif (! is_numeric($pid)) {
-                            $data['producto_id'] = null;
-                        } else {
-                            $data['producto_id'] = intval($pid);
-                        }
-                    }
-                    // Do NOT fallback to a first product here. If producto_id is null,
-                    // we will store NULL so that manually-entered descriptions do not
-                    // get associated to an arbitrary product.
-                    // Add descripcion only if the column exists in the schema
-                    if ($hasDescripcion) {
-                        $data['descripcion'] = $it['desc'] ?? ($it['descripcion'] ?? null);
-                    }
-                    $insertData[] = $data;
-                }
-                
-                if (!empty($insertData)) {
-                    foreach ($insertData as $data) {
-                        ProductoXFactura::create($data);
-                    }
-                    Log::info('ProductoXFactura batch inserted', ['count' => count($insertData)]);
-                }
-            } else {
-                Log::info('AlquilerController: no items found in payload');
-            }
-
-            // Metodos de pago
-            if (! empty($invoice['metodos']) && is_array($invoice['metodos'])) {
-                $now = now();
-                $metodosData = [];
-                foreach ($invoice['metodos'] as $mp) {
-                    $metodosData[] = [
-                        'factura_id' => $factura->id,
-                        'metodo' => $mp['metodo'] ?? null,
-                        'valor' => isset($mp['valor']) ? $mp['valor'] : 0,
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ];
-                }
-                if (!empty($metodosData)) {
-                    MetodoPago::insert($metodosData);
-                }
-            } else {
-                // fallback: use single medio_pago field — save only the method, valor=NULL
-                if (! empty($invoice['medio_pago'])) {
-                    MetodoPago::create([
-                        'factura_id' => $factura->id,
-                        'metodo' => $invoice['medio_pago'],
-                        'valor' => null,
-                    ]);
-                }
-            }
-
-            DB::commit();
-
-            RealtimeEvent::record('factura.creada', [
-                'entity_type' => 'factura',
-                'entity_id' => $factura->id,
-                'mesa_id' => $factura->mesa_id,
-                'tipo' => $factura->tipo,
-                'estatus' => $factura->estatus,
-                'numero_orden' => $factura->numero_orden,
-                'source' => 'alquiler',
-            ]);
-
-            if ($factura->mesa_id) {
-                event(new \App\Events\PedidoActualizado($factura->mesa_id));
-            }
-
-            return response()->json([
-                'message' => 'Factura creada',
-                'factura_id' => $factura->id,
-                'redirect' => route('admin.alquiler.list'),
-            ], 201);
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            Log::error('Error creando factura: '.$e->getMessage(), ['exception' => $e]);
-
-            return response()->json(['message' => 'Error creando factura', 'error' => $e->getMessage()], 500);
+        if (isset($invoice['tipo']) && $invoice['tipo'] !== 'evento') {
+            throw ValidationException::withMessages(['tipo' => 'Desde alquileres solo se crean facturas de alquiler (evento). Las ventas POS se registran en Caja.']);
         }
+
+        $items = FacturaAlquiler::lineas($invoice['items'] ?? []);
+        FacturaAlquiler::verificarTotal($invoice['total'] ?? null, $items['total']);
+        $estatus = FacturaAlquiler::estatus($invoice['estatus'] ?? null);
+        $metodos = FacturaAlquiler::metodos($invoice, $estatus, $items['total']);
+        $usuario = $request->user();
+
+        $factura = DB::transaction(function () use ($invoice, $items, $estatus, $metodos, $usuario) {
+            $factura = Factura::create($this->datosCliente($invoice) + [
+                'tipo' => 'evento',
+                'numero_orden' => Consecutivos::siguiente('evento'),
+                'mesa_id' => null,
+                'estatus' => $estatus,
+                'monto_total' => \App\Support\Dinero::aDecimal($items['total']),
+                'cambio' => 0,
+                'creado_por' => $usuario?->id,
+                'pagada_at' => EstadoFactura::esPagada($estatus) ? now() : null,
+                'cobrado_por' => EstadoFactura::esPagada($estatus) ? $usuario?->id : null,
+            ]);
+            FacturaAlquiler::crearItems($factura, $items['lineas']);
+            FacturaAlquiler::crearMetodos($factura, $metodos);
+
+            return $factura;
+        }, 3);
+
+        Notificar::evento('factura.creada', [
+            'entity_type' => 'factura',
+            'entity_id' => $factura->id,
+            'mesa_id' => null,
+            'tipo' => 'evento',
+            'estatus' => $factura->estatus,
+            'numero_orden' => $factura->numero_orden,
+            'source' => 'alquiler',
+        ]);
+
+        return response()->json([
+            'message' => 'Factura creada',
+            'factura_id' => $factura->id,
+            'numero_orden' => $factura->numero_orden,
+            'total' => $factura->monto_total,
+            'redirect' => route('admin.alquiler.list'),
+        ], 201);
     }
 
     /**
@@ -249,162 +174,80 @@ class AlquilerController extends Controller
         return $pdf->download('factura-'.$invoice['no'].'.pdf');
     }
 
+
     /**
-     * Update an existing factura and its items/metodos.
+     * Actualiza una factura de alquiler (solo tipo evento). Si se envían ítems,
+     * se reemplazan (devolviendo y descontando inventario) y el total se
+     * recalcula; si no se envían, se conservan ítems y total.
      */
     public function update(Request $request, $id = null)
     {
-        if (auth()->user() && auth()->user()->rol && auth()->user()->rol->name === 'cocina') {
+        if ($request->user()?->rol?->name === 'cocina') {
             abort(403, 'Acción no autorizada.');
         }
-        $invoiceInput = $request->input('invoice');
-        $invoice = [];
 
-        if (is_string($invoiceInput)) {
-            $decoded = json_decode($invoiceInput, true);
-            if (is_array($decoded)) {
-                $invoice = $decoded;
-            } else {
-                $invoice = [];
-            }
-        } elseif (is_array($invoiceInput)) {
-            $invoice = $invoiceInput;
-        }
-
-        // If the route provided an id (API clients using /api/alquiler/{id}),
-        // accept it when the payload doesn't include factura_id.
-        if ((empty($invoice) || empty($invoice['factura_id'])) && $id) {
+        $invoice = $this->invoiceDe($request);
+        if (empty($invoice['factura_id']) && $id) {
             $invoice['factura_id'] = $id;
         }
-
-        if (empty($invoice) || empty($invoice['factura_id'])) {
+        if (empty($invoice['factura_id'])) {
             return response()->json(['message' => 'Invoice or factura_id missing'], 422);
         }
 
         // Solo facturas de alquiler: antes aceptaba cualquier id, incluidos pedidos
         // POS pagados, lo que permitía reescribir ítems, total y estatus de una venta
         // ya cobrada (y de un turno cerrado) desde el formulario de alquiler.
-        $factura = Factura::where('tipo', 'evento')->find($invoice['factura_id']);
-        if (! $factura) {
+        if (! Factura::where('tipo', 'evento')->whereKey($invoice['factura_id'])->exists()) {
             return response()->json(['message' => 'Factura no encontrada'], 404);
         }
 
-        Log::debug('AlquilerController.update payload', ['invoice' => $invoice]);
-        DB::beginTransaction();
-        try {
-            $factura->update([
-                'fecha' => $invoice['fecha'] ?? $factura->fecha,
-                'persona' => $invoice['cliente']['nombre'] ?? $factura->persona,
-                'nit' => $invoice['cliente']['nit'] ?? $factura->nit,
-                'direccion' => $invoice['cliente']['direccion'] ?? $factura->direccion,
-                'telefono' => $invoice['cliente']['telefono'] ?? $factura->telefono,
-                'ciudad' => $invoice['cliente']['ciudad'] ?? $factura->ciudad,
-                'orden_compra' => $invoice['orden_compra'] ?? $factura->orden_compra,
-                'observaciones' => $invoice['observaciones'] ?? $factura->observaciones,
-                'estatus' => $invoice['estatus'] ?? $factura->estatus,
-                'monto_total' => $invoice['total'] ?? $factura->monto_total,
+        $conItems = array_key_exists('items', $invoice);
+        $items = $conItems ? FacturaAlquiler::lineas($invoice['items']) : null;
+        $usuario = $request->user();
+
+        $factura = DB::transaction(function () use ($invoice, $items, $usuario) {
+            $factura = Factura::where('tipo', 'evento')->whereKey($invoice['factura_id'])->lockForUpdate()->firstOrFail();
+
+            $total = $items ? $items['total'] : \App\Support\Dinero::desdeBaseDeDatos($factura->getRawOriginal('monto_total'));
+            if ($items) {
+                FacturaAlquiler::verificarTotal($invoice['total'] ?? null, $total);
+            }
+            $estatus = FacturaAlquiler::estatus($invoice['estatus'] ?? null, EstadoFactura::esPagada($factura->estatus) ? 'pagada' : 'pendiente');
+            $pasaAPagada = EstadoFactura::esPagada($estatus) && ! EstadoFactura::esPagada($factura->estatus);
+
+            $factura->update($this->datosCliente($invoice, $factura) + [
+                'estatus' => $estatus,
+                'monto_total' => \App\Support\Dinero::aDecimal($total),
+                'pagada_at' => EstadoFactura::esPagada($estatus) ? ($factura->pagada_at ?? now()) : null,
+                'cobrado_por' => $pasaAPagada ? $usuario?->id : (EstadoFactura::esPagada($estatus) ? $factura->cobrado_por : null),
             ]);
 
-            // Recreate items (preserve fallback logic if producto_id missing)
-            ProductoXFactura::where('factura_id', $factura->id)->get()->each->delete();
-            if (! empty($invoice['items']) && is_array($invoice['items'])) {
-                $hasDescripcion = Schema::hasColumn('productosxfactura', 'descripcion');
-                // determine if producto_id allows NULL
-                $productoIdAllowsNull = true;
-                try {
-                    $col = DB::select("SHOW COLUMNS FROM productosxfactura WHERE Field = 'producto_id'");
-                    if (! empty($col)) {
-                        $col = (array) $col[0];
-                        $productoIdAllowsNull = (strtoupper($col['Null'] ?? 'YES') === 'YES');
-                    }
-                } catch (\Throwable$e) {
-                    // ignore and assume nullable
+            if ($items) {
+                // Uno a uno: los observers devuelven el inventario de los ítems anteriores
+                foreach (ProductoXFactura::where('factura_id', $factura->id)->orderBy('id')->get() as $anterior) {
+                    $anterior->delete();
                 }
-
-                $insertData = [];
-                $now = now();
-                foreach ($invoice['items'] as $it) {
-                    $data = [
-                        'producto_id' => $it['producto_id'] ?? null,
-                        'factura_id' => $factura->id,
-                        'cantidad' => $it['cant'] ?? ($it['cantidad'] ?? 0),
-                        'precio_unitario' => $it['precio'] ?? ($it['precio_unitario'] ?? 0),
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ];
-                    // Normalize producto_id: treat empty string or non-numeric as null
-                    if (array_key_exists('producto_id', $it)) {
-                        $pid = $it['producto_id'];
-                        if ($pid === '' || $pid === null) {
-                            $data['producto_id'] = null;
-                        } elseif (! is_numeric($pid)) {
-                            $data['producto_id'] = null;
-                        } else {
-                            $data['producto_id'] = intval($pid);
-                        }
-                    }
-                    // Intentionally do not fallback here either; preserve NULL.
-                    if ($hasDescripcion) {
-                        $data['descripcion'] = $it['desc'] ?? ($it['descripcion'] ?? null);
-                    }
-                    $insertData[] = $data;
-                }
-                if (!empty($insertData)) {
-                    foreach ($insertData as $data) {
-                        ProductoXFactura::create($data);
-                    }
-                }
+                FacturaAlquiler::crearItems($factura, $items['lineas']);
             }
 
-            // Recreate metodos
-            MetodoPago::where('factura_id', $factura->id)->delete();
-            if (! empty($invoice['metodos']) && is_array($invoice['metodos'])) {
-                $now = now();
-                $metodosData = [];
-                foreach ($invoice['metodos'] as $mp) {
-                    $metodosData[] = [
-                        'factura_id' => $factura->id,
-                        'metodo' => $mp['metodo'] ?? null,
-                        'valor' => isset($mp['valor']) ? $mp['valor'] : 0,
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ];
-                }
-                if (!empty($metodosData)) {
-                    MetodoPago::insert($metodosData);
-                }
-            } else {
-                if (! empty($invoice['medio_pago'])) {
-                    MetodoPago::create([
-                        'factura_id' => $factura->id,
-                        'metodo' => $invoice['medio_pago'],
-                        'valor' => null,
-                    ]);
-                }
+            if (! empty($invoice['metodos']) || ! empty($invoice['medio_pago'])) {
+                MetodoPago::where('factura_id', $factura->id)->delete();
+                FacturaAlquiler::crearMetodos($factura, FacturaAlquiler::metodos($invoice, $estatus, $total));
             }
 
-            DB::commit();
+            return $factura;
+        }, 3);
 
-            RealtimeEvent::record('factura.actualizada', [
-                'entity_type' => 'factura',
-                'entity_id' => $factura->id,
-                'mesa_id' => $factura->mesa_id,
-                'tipo' => $factura->tipo,
-                'estatus' => $factura->estatus,
-                'numero_orden' => $factura->numero_orden,
-                'source' => 'alquiler',
-            ]);
+        Notificar::evento('factura.actualizada', [
+            'entity_type' => 'factura',
+            'entity_id' => $factura->id,
+            'mesa_id' => null,
+            'tipo' => 'evento',
+            'estatus' => $factura->estatus,
+            'numero_orden' => $factura->numero_orden,
+            'source' => 'alquiler',
+        ]);
 
-            if ($factura->mesa_id) {
-                event(new \App\Events\PedidoActualizado($factura->mesa_id));
-            }
-
-            return response()->json(['message' => 'Factura actualizada', 'factura_id' => $factura->id, 'redirect' => route('admin.alquiler.list')]);
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            Log::error('Error actualizando factura: '.$e->getMessage(), ['exception' => $e]);
-
-            return response()->json(['message' => 'Error actualizando factura', 'error' => $e->getMessage()], 500);
-        }
+        return response()->json(['message' => 'Factura actualizada', 'factura_id' => $factura->id, 'redirect' => route('admin.alquiler.list')]);
     }
 }
