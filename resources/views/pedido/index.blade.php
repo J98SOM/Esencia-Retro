@@ -10,6 +10,8 @@
 <div class="p-8 flex-1">
     <!-- Header Section -->
     <header id="pedido-header" class="flex flex-col md:flex-row justify-between md:items-center gap-6 mb-10">
+        {{-- Clave de idempotencia de la próxima adición de productos (se renueva en cada actualización del pedido) --}}
+        <span id="clave-agregar" class="hidden" data-clave="{{ $claveAgregar ?? '' }}"></span>
         <div>
             <nav class="flex items-center space-x-2 text-xs text-on-surface-variant mb-2">
                 <span>Gestión</span>
@@ -287,17 +289,25 @@
                 
                 closeModals();
                 showLoader('Añadiendo productos...');
-                
+
                 const formData = new FormData(this);
+                // La misma clave se conserva si la petición falla: un reintento no duplica la adición
+                const claveAgregar = document.getElementById('clave-agregar')?.dataset.clave;
+                if (claveAgregar) formData.set('idempotency_key', claveAgregar);
                 fetch(this.action, {
                     method: 'POST',
                     headers: {
-                        'X-Requested-With': 'XMLHttpRequest'
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'Accept': 'application/json'
                     },
                     body: formData
                 })
                 .then(res => res.json())
                 .then(data => {
+                    if (!data.success) {
+                        alert(data.message || 'No se pudo agregar al pedido.');
+                        return;
+                    }
                     if (data.success) {
                         addProductsForm.querySelectorAll('input[type="number"]').forEach(input => input.value = 0);
                         document.querySelectorAll('[id^="petaco-badge-count-"]').forEach(b => {
@@ -342,6 +352,10 @@
                 })
                 .then(res => res.json())
                 .then(data => {
+                    if (!data.success) {
+                        alert(data.message || 'No se pudo actualizar el pedido.');
+                        return;
+                    }
                     if (data.success) {
                         if (data.html) {
                             updateDOMFromHtml(data.html);
@@ -381,6 +395,10 @@
                     })
                     .then(res => res.json())
                     .then(data => {
+                        if (!data.success) {
+                            alert(data.message || 'No se pudo actualizar el pedido.');
+                            return;
+                        }
                         if (data.success) {
                             if (data.html) {
                                 updateDOMFromHtml(data.html);

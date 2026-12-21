@@ -229,15 +229,7 @@
             </div>
             @else
             <!-- VISTA DE REPORTE DEL TURNO ACTIVO - Visible por defecto -->
-            @php
-                $efectivoVentas = 0;
-                foreach($ventasMetodos as $v) {
-                    if (strtolower($v->metodo) === 'efectivo') {
-                        $efectivoVentas = $v->total;
-                    }
-                }
-                $totalEsperado = $activeCaja->monto_inicial + $efectivoVentas;
-            @endphp
+            @include('alquiler.partials.arqueo', ['arqueo' => $arqueo, 'titulo' => 'Arqueo del turno en curso'])
             <div class="bg-surface-container-low border border-white/5 rounded-2xl p-6 shadow-2xl mb-8">
                 <div class="mb-5 flex flex-col sm:flex-row justify-between sm:items-center gap-4 border-b border-white/5 pb-4">
                     <div>
@@ -248,8 +240,8 @@
                         <p class="text-xs text-slate-400 mt-1">Listado consolidado de todos los productos vendidos desde la apertura de caja</p>
                     </div>
                     <div class="p-3 bg-surface-container-high border border-white/5 rounded-xl text-right text-xs">
-                        <span class="text-slate-400">Total Esperado en Caja:</span>
-                        <strong class="text-primary font-black text-sm ml-1">${{ number_format($totalEsperado, 2) }}</strong>
+                        <span class="text-slate-400">Efectivo esperado en caja:</span>
+                        <strong class="text-primary font-black text-sm ml-1">{{ \App\Support\Dinero::formato($arqueo['efectivo_esperado'] ?? 0) }}</strong>
                     </div>
                 </div>
 
@@ -305,36 +297,19 @@
                     <span class="text-white">{{ $activeCaja->fecha_apertura->format('d/m/Y H:i') }}</span>
                 </div>
                 <hr class="border-white/5">
-                <div class="flex justify-between text-sm">
-                    <span class="text-slate-400">Monto Inicial:</span>
-                    <span class="font-bold text-white">${{ number_format($activeCaja->monto_inicial, 2) }}</span>
-                </div>
-                
-                @php
-                    $efectivoVentas = 0;
-                    $otrasVentas = 0;
-                    foreach($ventasMetodos as $v) {
-                        if (strtolower($v->metodo) === 'efectivo') {
-                            $efectivoVentas = $v->total;
-                        } else {
-                            $otrasVentas += $v->total;
-                        }
-                    }
-                    $totalEsperado = $activeCaja->monto_inicial + $efectivoVentas;
-                @endphp
-
-                @foreach($ventasMetodos as $v)
-                    <div class="flex justify-between text-xs">
-                        <span class="text-slate-400">Ventas ({{ ucfirst($v->metodo) }}):</span>
-                        <span class="font-semibold text-white">${{ number_format($v->total, 2) }}</span>
-                    </div>
-                @endforeach
-
+                @php $d = fn ($c) => \App\Support\Dinero::formato($arqueo[$c] ?? 0); @endphp
+                <div class="flex justify-between text-sm"><span class="text-slate-400">Monto inicial:</span><span class="font-bold text-white">{{ $d('monto_inicial') }}</span></div>
+                <div class="flex justify-between text-xs"><span class="text-slate-400">Efectivo recibido:</span><span class="font-semibold text-white">{{ $d('efectivo_recibido') }}</span></div>
+                <div class="flex justify-between text-xs"><span class="text-slate-400">Cambio entregado:</span><span class="font-semibold text-white">-{{ $d('cambio_entregado') }}</span></div>
+                <div class="flex justify-between text-xs"><span class="text-slate-400">Ventas netas en efectivo:</span><span class="font-semibold text-white">{{ $d('ventas_netas_efectivo') }}</span></div>
+                <div class="flex justify-between text-xs"><span class="text-slate-400">Ventas por tarjeta:</span><span class="font-semibold text-white">{{ $d('ventas_tarjeta') }}</span></div>
+                <div class="flex justify-between text-xs"><span class="text-slate-400">Ventas por QR:</span><span class="font-semibold text-white">{{ $d('ventas_qr') }}</span></div>
                 <hr class="border-white/5">
                 <div class="flex justify-between text-sm">
-                    <span class="text-primary font-bold">Efectivo Esperado en Caja:</span>
-                    <span class="text-primary font-black">${{ number_format($totalEsperado, 2) }}</span>
+                    <span class="text-primary font-bold">Efectivo esperado en caja:</span>
+                    <span class="text-primary font-black">{{ $d('efectivo_esperado') }}</span>
                 </div>
+                <p class="text-[11px] text-slate-500">La diferencia (efectivo contado − esperado) se calcula y guarda al confirmar el cierre.</p>
             </div>
 
             <!-- Listado de Productos Vendidos -->

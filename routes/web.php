@@ -26,6 +26,14 @@ use App\Support\Roles;
 use App\Http\Middleware\AutorizarPermiso;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Gate;
+use App\Exceptions\OperacionRechazada;
+use App\Support\Caja\TurnoCaja;
+use App\Support\Dinero;
+use App\Support\Idempotencia;
+use App\Support\Notificar;
+use App\Support\Ventas\CobroPos;
+use App\Support\Ventas\PedidoPos;
+use Illuminate\Support\Str;
 
 // Root redirect
 Route::get('/', function () {
@@ -330,184 +338,91 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     })->middleware(['permiso:mesas.ver', 'throttle:mesa-password'])->name('mesas.verify');
 
     // Pedidos & Mesas Interaction (No endpoints)
-    $renderPedidoHtml = function($mesaId) {
-        $mesa = \App\Models\Mesa::with(['latestFactura.productos.producto', 'latestFactura.productos.petacoItems.producto'])->findOrFail($mesaId);
-        $factura = $mesa->latestFactura;
-        
-        $items = [];
-        $total = 0;
-        if ($factura && ! EstadoFactura::esPagada($factura->estatus)) {
-            $items = $factura->productos;
-            $total = $mesa->es_admin ? 0 : $items->sum(fn($it) => $it->cantidad * $it->precio_unitario);
-        }
+    // Vista del pedido: siempre el pedido POS pendiente de la mesa (nunca un
+    // alquiler asociado a la mesa ni una factura ya pagada).
+    $datosPedido = function (Mesa $mesa) {
+        $factura = PedidoPos::pendienteDeMesa($mesa, false);
+        $factura?->load(['productos.producto', 'productos.petacoItems.producto']);
+        $items = $factura ? $factura->productos : [];
+        $total = $factura ? PedidoPos::totalCentavos($factura, $mesa) / 100 : 0;
 
-        return view('pedido.index', [
+        return [
             'mesa' => $mesa,
-            'mesaId' => $mesaId,
+            'mesaId' => $mesa->id,
             'factura' => $factura,
             'items' => $items,
             'total' => $total,
-        ])->render();
+            // Clave de idempotencia de la próxima adición (se renueva en cada render)
+            'claveAgregar' => (string) Str::uuid(),
+        ];
     };
 
-    Route::get('/mesas/{id}/pedido', function ($id) {
-        if (!\App\Models\AperturaCaja::where('estado', 'abierta')->exists()) {
+    $renderPedidoHtml = function ($mesaId) use ($datosPedido) {
+        return view('pedido.index', $datosPedido(Mesa::findOrFail($mesaId)))->render();
+    };
+
+    Route::get('/mesas/{id}/pedido', function ($id) use ($datosPedido) {
+        if (! TurnoCaja::actual()) {
             return redirect()->route('admin.mesas')->with('error', 'La caja se encuentra cerrada. Debes abrir caja para gestionar pedidos.');
         }
-        $mesa = Mesa::with(['latestFactura.productos.producto', 'latestFactura.productos.petacoItems.producto'])->findOrFail($id);
-        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
-        $factura = $mesa->latestFactura;
-        
-        $items = [];
-        $total = 0;
-        if ($factura && ! EstadoFactura::esPagada($factura->estatus)) {
-            $items = $factura->productos;
-            $total = $mesa->es_admin ? 0 : $items->sum(fn($it) => $it->cantidad * $it->precio_unitario);
-        }
-
-        return view('pedido.index', [
-            'mesa' => $mesa,
-            'mesaId' => $id,
-            'factura' => $factura,
-            'items' => $items,
-            'total' => $total,
-        ]);
-    })->middleware('permiso:pedidos.gestionar')->name('pedido');
-
-    Route::post('/mesas/{id}/pedido/add', function (Request $request, $id) use ($renderPedidoHtml) {
         $mesa = Mesa::findOrFail($id);
         if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
-        
-        $factura = $mesa->latestFactura;
-        if (!$factura || EstadoFactura::esPagada($factura->estatus)) {
-            $max = \Illuminate\Support\Facades\DB::table('facturas')
-                ->where('tipo', 'pos')
-                ->select(\Illuminate\Support\Facades\DB::raw('MAX(CAST(numero_orden AS UNSIGNED)) as max'))
-                ->lockForUpdate()
-                ->value('max');
-            $next = $max ? intval($max) + 1 : 1;
-            $numeroOrden = str_pad($next, 4, '0', STR_PAD_LEFT);
 
-            $factura = Factura::create([
-                'tipo' => 'pos',
-                'numero_orden' => $numeroOrden,
-                'fecha' => now(),
-                'mesa_id' => $mesa->id,
-                'estatus' => 'pendiente',
-                'monto_total' => 0,
-                'cambio' => 0,
-            ]);
-        }
-        
-        $productsInput = $request->input('products', []);
-        $petacoComponents = $request->input('petaco_components', []);
-        $singleProductId = $request->input('producto_id');
-        $singleQty = intval($request->input('cantidad', 1));
-        
-        if ($singleProductId && $singleQty > 0) {
-            $productsInput[$singleProductId] = $singleQty;
-        }
-        
-        $productIds = array_keys($productsInput);
-        $productos = \App\Models\Producto::whereIn('id', $productIds)->get()->keyBy('id');
-        
-        $existingItems = \App\Models\ProductoXFactura::where('factura_id', $factura->id)
-            ->whereIn('producto_id', $productIds)
-            ->get()->keyBy('producto_id');
-            
-        foreach ($productsInput as $prodId => $qty) {
-            $qty = intval($qty);
-            if ($qty <= 0) continue;
-            
-            $producto = $productos->get($prodId);
-            if (!$producto) continue;
-            
-            if ($producto->esPetaco()) {
-                // Cada petaco añadido se registra como un ítem de orden separado con sus propias bebidas
-                $pxf = ProductoXFactura::create([
-                    'producto_id' => $producto->id,
-                    'factura_id' => $factura->id,
-                    'cantidad' => $qty,
-                    'precio_unitario' => $mesa->es_admin ? 0 : $producto->precio,
-                    'descripcion' => $producto->nombre,
-                ]);
-                
-                \App\Models\EstatusXFactura::create([
-                    'productosxfactura_id' => $pxf->id,
-                    'estatus' => 'pendiente',
-                ]);
+        return view('pedido.index', $datosPedido($mesa));
+    })->middleware('permiso:pedidos.gestionar')->name('pedido');
 
-                // Guardar las bebidas seleccionadas para este Petaco
-                $components = $petacoComponents[$prodId] ?? [];
-                if (is_array($components)) {
-                    foreach ($components as $comp) {
-                        $compId = $comp['producto_id'] ?? null;
-                        $compQty = intval($comp['cantidad'] ?? 0);
-                        if ($compId && $compQty > 0) {
-                            \App\Models\PetacoProducto::create([
-                                'productosxfactura_id' => $pxf->id,
-                                'producto_id' => $compId,
-                                'cantidad' => $compQty,
-                            ]);
-                        }
-                    }
-                }
-            } else {
-                $pxf = $existingItems->get($prodId);
-                if ($pxf) {
-                    $pxf->cantidad += $qty;
-                    if ($mesa->es_admin) {
-                        $pxf->precio_unitario = 0;
-                    }
-                    $pxf->save();
-                } else {
-                    $pxf = ProductoXFactura::create([
-                        'producto_id' => $producto->id,
-                        'factura_id' => $factura->id,
-                        'cantidad' => $qty,
-                        'precio_unitario' => $mesa->es_admin ? 0 : $producto->precio,
-                        'descripcion' => $producto->nombre,
-                    ]);
-                    
-                    \App\Models\EstatusXFactura::create([
-                        'productosxfactura_id' => $pxf->id,
-                        'estatus' => 'pendiente',
-                    ]);
-                }
-            }
-        }
-        
-        $newTotal = DB::table('productosxfactura')
-            ->where('factura_id', $factura->id)
-            ->selectRaw('COALESCE(SUM(cantidad * precio_unitario), 0) as total')
-            ->value('total') ?: 0;
-        $factura->monto_total = $mesa->es_admin ? 0 : (float) $newTotal;
-        $factura->save();
-        
-        $mesaNombre = $mesa->nombre ?: "Mesa " . $id;
+    /*
+     * Agregar productos al pedido de una mesa. Una sola transacción:
+     *   turno abierto (compartido) -> mesa (exclusivo) -> pedido pendiente o nuevo
+     *   (consecutivo bloqueado) -> ítems con precio del servidor -> inventario.
+     * Dos trabajadores sobre la misma mesa se ordenan por el bloqueo de la mesa:
+     * nunca se crean dos pedidos pendientes para ella. Con idempotency_key, el
+     * reintento de la misma adición no duplica productos ni inventario.
+     */
+    Route::post('/mesas/{id}/pedido/add', function (Request $request, $id) use ($renderPedidoHtml) {
+        $mesa = Mesa::findOrFail($id);
+        if ($denegado = AccesoMesas::verificar($request, $mesa)) { return $denegado; }
 
-        // Build detailed list of added items for toast notification
-        $addedDetails = [];
-        foreach ($productsInput as $prodId => $qty) {
-            $qty = intval($qty);
-            if ($qty <= 0) continue;
-            $producto = $productos->get($prodId);
-            if ($producto) {
-                $addedDetails[] = "{$qty}x {$producto->nombre}";
-            }
+        $cantidades = $request->input('products', []);
+        if (! is_array($cantidades)) {
+            throw \Illuminate\Validation\ValidationException::withMessages(['products' => 'Formato de productos inválido.']);
         }
-        $addedString = !empty($addedDetails) ? implode(', ', $addedDetails) : 'productos';
-        $eventMessage = "Se agregó {$addedString} en {$mesaNombre}";
-        
-        session()->save();
-        dispatch(function() use ($id, $eventMessage) {
-            event(new \App\Events\PedidoActualizado($id, $eventMessage, "creado"));
-        })->afterResponse();
-        
-        if ($request->ajax()) {
-            return response()->json(['success' => true, 'html' => $renderPedidoHtml($id), 'message' => 'Pedido actualizado.']);
+        if ($request->filled('producto_id')) {
+            $cantidades[$request->input('producto_id')] = $request->input('cantidad', 1);
         }
-        return redirect()->route('admin.pedido', ['id' => $id])->with('success', 'Pedido actualizado.');
+        $componentes = $request->input('petaco_components', []);
+        $lineas = PedidoPos::validarLineas($cantidades, is_array($componentes) ? $componentes : []);
+
+        $usuario = $request->user();
+        $agregar = function () use ($mesa, $lineas, $usuario) {
+            TurnoCaja::paraOperar(route('admin.mesas'));
+            $mesaBloqueada = Mesa::whereKey($mesa->id)->lockForUpdate()->firstOrFail();
+            $factura = PedidoPos::pendienteDeMesa($mesaBloqueada) ?? PedidoPos::abrir($mesaBloqueada, $usuario);
+            $agregados = PedidoPos::agregar($factura, $mesaBloqueada, $lineas);
+
+            return ['factura_id' => $factura->id, 'agregados' => $agregados];
+        };
+
+        if ($request->filled('idempotency_key')) {
+            $huella = [$mesa->id, array_map(fn ($l) => [$l['producto']->id, $l['cantidad'], $l['componentes']], $lineas)];
+            $resultado = Idempotencia::ejecutar('pedido_agregar', Idempotencia::claveDe($request), $huella, $agregar);
+            $datos = $resultado['datos'];
+            $repetida = $resultado['repetida'];
+        } else {
+            $datos = DB::transaction($agregar, 3);
+            $repetida = false;
+        }
+
+        if (! $repetida) {
+            $mesaNombre = $mesa->nombre ?: 'Mesa '.$id;
+            Notificar::pedido((int) $id, 'Se agregó '.implode(', ', $datos['agregados'] ?? []).' en '.$mesaNombre, 'creado');
+        }
+
+        $mensaje = $repetida ? 'Esta adición ya se había registrado; no se duplicó.' : 'Pedido actualizado.';
+        if ($request->ajax() || $request->expectsJson()) {
+            return response()->json(['success' => true, 'repetida' => $repetida, 'html' => $renderPedidoHtml($id), 'message' => $mensaje]);
+        }
+        return redirect()->route('admin.pedido', ['id' => $id])->with('success', $mensaje);
     })->middleware('permiso:pedidos.gestionar')->name('pedido.add');
 
     Route::delete('/mesas/{mesaId}/pedido/item/{itemId}', function (Request $request, $mesaId, $itemId) use ($renderPedidoHtml) {
@@ -657,121 +572,116 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     })->middleware('permiso:pedidos.gestionar')->name('pedido.update_petaco_items');
 
     Route::get('/mesas/{id}/checkout', function ($id) {
-        if (!\App\Models\AperturaCaja::where('estado', 'abierta')->exists()) {
+        if (! TurnoCaja::actual()) {
             return redirect()->route('admin.mesas')->with('error', 'La caja se encuentra cerrada. Debes abrir caja para realizar cobros.');
         }
-        $mesa = Mesa::with(['latestFactura.productos.producto'])->findOrFail($id);
+        $mesa = Mesa::findOrFail($id);
         if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
-        $factura = $mesa->latestFactura;
-        
-        if (!$factura || EstadoFactura::esPagada($factura->estatus)) {
+        $factura = PedidoPos::pendienteDeMesa($mesa, false);
+
+        if (! $factura) {
             return redirect()->route('admin.pedido', ['id' => $id])->with('error', 'No hay órdenes activas para cobrar.');
         }
 
-        $items = $factura->productos;
-        $subtotal = $mesa->es_admin ? 0 : $factura->monto_total;
-        $servicio = 0;
-        $total = $subtotal;
+        $factura->load('productos.producto');
+        $totalCentavos = PedidoPos::totalCentavos($factura, $mesa);
 
         return view('checkout.index', [
             'mesa' => $mesa,
             'mesaId' => $id,
             'factura' => $factura,
-            'items' => $items,
-            'subtotal' => $subtotal,
-            'servicio' => $servicio,
-            'total' => $total,
+            'items' => $factura->productos,
+            'subtotal' => $totalCentavos / 100,
+            'servicio' => 0,
+            'total' => $totalCentavos / 100,
+            // El formulario identifica explícitamente la factura y el total que el
+            // cajero ve; la clave hace idempotente el envío (doble clic/reenvío).
+            'totalEsperado' => Dinero::aDecimal($totalCentavos),
+            'claveCobro' => (string) Str::uuid(),
         ]);
     })->middleware('permiso:cobros.realizar')->name('checkout');
 
+    /*
+     * Cobro de la mesa. Exige factura_id (la factura que el cajero está viendo) y
+     * idempotency_key. Una solicitud antigua nunca cobra un pedido nuevo de la
+     * misma mesa: si la factura indicada ya no es el pedido pendiente actual, o
+     * su total cambió, se rechaza. Los montos se validan en el servidor.
+     */
     Route::post('/mesas/{id}/checkout/pay', function (Request $request, $id) {
-        $mesa = App\Models\Mesa::findOrFail($id);
-        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
-        $factura = $mesa->latestFactura;
+        $mesa = Mesa::findOrFail($id);
+        if ($denegado = AccesoMesas::verificar($request, $mesa)) { return $denegado; }
+        $urlCobro = route('admin.checkout', ['id' => $id]);
 
-        // Cobro normal: una factura ya pagada nunca se vuelve a cobrar, para ningún
-        // rol. Se comprueba sobre la fila bloqueada dentro de la transacción para
-        // impedir también dobles cobros simultáneos (doble clic o reintentos).
-        $yaCobrada = false;
-        if ($factura) {
-            DB::transaction(function () use (&$factura, &$yaCobrada, $mesa, $request) {
-                $factura = Factura::whereKey($factura->id)->lockForUpdate()->first();
-                if (! AccesoFacturas::puedeCobrar($factura)) {
-                    $yaCobrada = true;
-                    return;
-                }
-                // Update total without service fee
-                $subtotal = $mesa->es_admin ? 0 : $factura->monto_total;
-                $servicio = 0;
-                $total = $subtotal;
-
-                $efectivo = (float) $request->input('monto_efectivo', 0);
-                $tarjeta = (float) $request->input('monto_tarjeta', 0);
-                $qr = (float) $request->input('monto_qr', 0);
-                $recibido = $efectivo + $tarjeta + $qr;
-                
-                $cambio = max(0, $recibido - $total);
-
-                $factura->monto_total = $total;
-                $factura->cambio = $mesa->es_admin ? 0 : $cambio;
-                $factura->estatus = 'pagado';
-                $factura->save();
-
-                // Marcar todos los productos como entregados
-                foreach ($factura->productos as $pxf) {
-                    $tracking = $pxf->estatusTracking;
-                    if (!$tracking) {
-                        $tracking = new \App\Models\EstatusXFactura();
-                        $tracking->productosxfactura_id = $pxf->id;
-                    }
-                    $tracking->estatus = 'entregado';
-                    $tracking->save();
-                }
-
-                if ($efectivo > 0) {
-                    \Illuminate\Support\Facades\DB::table('metodos_pago')->insert([
-                        'factura_id' => $factura->id,
-                        'metodo' => 'efectivo',
-                        'valor' => $efectivo,
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
-                }
-                if ($tarjeta > 0) {
-                    \Illuminate\Support\Facades\DB::table('metodos_pago')->insert([
-                        'factura_id' => $factura->id,
-                        'metodo' => 'tarjeta',
-                        'valor' => $tarjeta,
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
-                }
-                if ($qr > 0) {
-                    \Illuminate\Support\Facades\DB::table('metodos_pago')->insert([
-                        'factura_id' => $factura->id,
-                        'metodo' => 'qr',
-                        'valor' => $qr,
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
-                }
-            });
-        } // close if ($factura)
-
-        if ($yaCobrada) {
+        // Cobro normal: una factura ya pagada nunca se vuelve a cobrar, para ningún rol.
+        $indicada = $request->filled('factura_id')
+            ? Factura::whereKey($request->input('factura_id'))->where('mesa_id', $mesa->id)->first()
+            : null;
+        if (($indicada && AccesoFacturas::estaPagada($indicada) && ! $request->filled('idempotency_key'))
+            || (! $request->filled('factura_id') && ! PedidoPos::pendienteDeMesa($mesa, false) && AccesoFacturas::estaPagada($mesa->latestFactura))) {
             return AccesoFacturas::respuestaYaCobrada($request);
         }
 
-        if ($request->ajax()) {
-            event(new \App\Events\PedidoActualizado($id));
-            return response()->json(['success' => true, 'factura_id' => $factura->id ?? null]);
+        $datos = $request->validate([
+            'factura_id' => 'required|integer',
+            'idempotency_key' => ['required', 'string', 'regex:'.Idempotencia::PATRON],
+            'total_esperado' => 'nullable|string|max:20',
+            'monto_efectivo' => 'nullable',
+            'monto_tarjeta' => 'nullable',
+            'monto_qr' => 'nullable',
+        ]);
+        $pagos = CobroPos::pagosDesdeMontos($datos['monto_efectivo'] ?? 0, $datos['monto_tarjeta'] ?? 0, $datos['monto_qr'] ?? 0);
+        $totalEsperado = isset($datos['total_esperado']) && $datos['total_esperado'] !== ''
+            ? Dinero::aCentavos($datos['total_esperado'], 'total esperado') : null;
+        $facturaId = (int) $datos['factura_id'];
+        $cajero = $request->user();
+
+        $resultado = Idempotencia::ejecutar(
+            'cobro_mesa',
+            $datos['idempotency_key'],
+            [(int) $mesa->id, $facturaId, $pagos, $totalEsperado],
+            function () use ($mesa, $facturaId, $pagos, $totalEsperado, $cajero, $urlCobro) {
+                $turno = TurnoCaja::paraOperar(route('admin.mesas'));
+                $mesaBloqueada = Mesa::whereKey($mesa->id)->lockForUpdate()->firstOrFail();
+                $factura = Factura::whereKey($facturaId)->lockForUpdate()->first();
+
+                if (! $factura || (int) $factura->mesa_id !== (int) $mesaBloqueada->id || $factura->tipo !== 'pos') {
+                    throw OperacionRechazada::conflicto('La factura indicada no corresponde a esta mesa.', route('admin.mesas'));
+                }
+                if (! AccesoFacturas::puedeCobrar($factura)) {
+                    throw new \App\Exceptions\FacturaYaCobrada;
+                }
+                $actual = PedidoPos::pendienteDeMesa($mesaBloqueada);
+                if (! $actual || $actual->id !== $factura->id) {
+                    throw PedidoPos::pedidoCambiado();
+                }
+                if ($totalEsperado !== null && $totalEsperado !== PedidoPos::totalCentavos($factura, $mesaBloqueada)) {
+                    throw OperacionRechazada::conflicto('El total del pedido cambió desde que abriste el cobro. Revisa el nuevo total antes de cobrar.', $urlCobro);
+                }
+
+                $cobro = CobroPos::cobrar($factura, $mesaBloqueada, $turno, $cajero, $pagos, 'pagado');
+
+                return ['factura_id' => $factura->id, 'total' => $cobro['total'], 'cambio' => $cobro['cambio']];
+            }
+        );
+        $datosCobro = $resultado['datos'];
+
+        if (! $resultado['repetida']) {
+            Notificar::pedido((int) $id);
         }
-        
-        event(new \App\Events\PedidoActualizado($id));
-        
+
+        if ($request->ajax() || $request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'repetida' => $resultado['repetida'],
+                'factura_id' => $datosCobro['factura_id'],
+                'total' => Dinero::aDecimal($datosCobro['total']),
+                'cambio' => Dinero::aDecimal($datosCobro['cambio']),
+            ]);
+        }
+
         return redirect()->route('admin.mesas')
-            ->with('success', 'Factura cobrada y mesa liberada.')
-            ->with('print_factura_id', $factura->id ?? null);
+            ->with('success', $resultado['repetida'] ? 'Este cobro ya se había registrado; no se duplicó.' : 'Factura cobrada y mesa liberada.')
+            ->with('print_factura_id', $datosCobro['factura_id']);
     })->middleware('permiso:cobros.realizar')->name('checkout.pay');
 
     Route::get('/factura/{id}/pos-receipt', function ($id) {

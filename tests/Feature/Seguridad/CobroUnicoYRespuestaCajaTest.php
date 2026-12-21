@@ -48,7 +48,7 @@ class CobroUnicoYRespuestaCajaTest extends TestCase
         $this->actingAs($this->admin())->post("/admin/mesas/{$mesa->id}/pedido/add", [
             'producto_id' => $this->producto->id, 'cantidad' => 2,
         ]);
-        $this->post("/admin/mesas/{$mesa->id}/checkout/pay", ['monto_efectivo' => 40000])
+        $this->cobrarMesa($mesa, ['monto_efectivo' => 40000])
             ->assertRedirect(route('admin.mesas'))->assertSessionHas('success');
 
         $factura = Factura::where('mesa_id', $mesa->id)->firstOrFail();
@@ -96,6 +96,10 @@ class CobroUnicoYRespuestaCajaTest extends TestCase
                 ->postJson("/admin/mesas/{$mesa->id}/checkout/pay", ['monto_efectivo' => 50000], ['X-Requested-With' => 'XMLHttpRequest'])
                 ->assertStatus(409)
                 ->assertJson(['success' => false]);
+
+            // Envío explícito de la factura pagada con una clave nueva: también 409
+            $this->cobrarMesa($mesa, ['monto_efectivo' => 50000], $factura, [], true)
+                ->assertStatus(409)->assertJson(['success' => false]);
         }
 
         $this->assertSame($antes, $this->estado($factura));
@@ -143,7 +147,7 @@ class CobroUnicoYRespuestaCajaTest extends TestCase
             $respuesta = $this->postJson('/api/caja', ['invoice' => [
                 'tipo' => 'pos', 'total' => 30000, 'cambio' => 0,
                 'items' => [['producto_id' => $this->producto->id, 'cant' => 2, 'precio' => 15000, 'desc' => 'Hamburguesa']],
-                'medio_pago' => 'efectivo',
+                'medio_pago' => 'efectivo', 'idempotency_key' => $this->claveUnica(),
             ]]);
 
             $respuesta->assertOk()
@@ -165,19 +169,19 @@ class CobroUnicoYRespuestaCajaTest extends TestCase
         $pendiente = $this->facturaPos($mesa);
         Sanctum::actingAs($this->cocina());
 
-        $this->postJson('/api/caja', ['invoice' => [
-            'factura_id' => $pendiente->id, 'mesa_id' => $mesa->id, 'tipo' => 'pos', 'total' => 10000,
-            'items' => [], 'medio_pago' => 'efectivo',
-        ]])->assertOk()->assertJson(['factura_id' => $pendiente->id]);
+        $cobro = ['factura_id' => $pendiente->id, 'mesa_id' => $mesa->id, 'tipo' => 'pos', 'total' => 10000,
+            'items' => [], 'medio_pago' => 'efectivo', 'idempotency_key' => $this->claveUnica()];
+        $this->postJson('/api/caja', ['invoice' => $cobro])->assertOk()->assertJson(['factura_id' => $pendiente->id]);
 
         $this->assertDatabaseHas('facturas', ['id' => $pendiente->id, 'estatus' => 'pagada']);
         $this->assertSame(1, MetodoPago::where('factura_id', $pendiente->id)->count());
 
-        // Un segundo envío del mismo cobro (doble clic / reintento) se rechaza
-        $this->postJson('/api/caja', ['invoice' => [
-            'factura_id' => $pendiente->id, 'mesa_id' => $mesa->id, 'tipo' => 'pos', 'total' => 10000,
-            'items' => [], 'medio_pago' => 'efectivo',
-        ]])->assertStatus(409);
+        // Reintento del MISMO cobro (doble clic / reconexión, misma clave): misma respuesta, sin duplicar
+        $this->postJson('/api/caja', ['invoice' => $cobro])->assertOk()->assertJson(['factura_id' => $pendiente->id, 'repetida' => true]);
+        $this->assertSame(1, MetodoPago::where('factura_id', $pendiente->id)->count());
+
+        // Un cobro NUEVO (otra clave) de la factura ya pagada se rechaza
+        $this->postJson('/api/caja', ['invoice' => ['idempotency_key' => $this->claveUnica()] + $cobro])->assertStatus(409);
         $this->assertSame(1, MetodoPago::where('factura_id', $pendiente->id)->count());
     }
 
@@ -190,7 +194,7 @@ class CobroUnicoYRespuestaCajaTest extends TestCase
         $respuesta = $this->postJson('/api/caja', ['invoice' => [
             'tipo' => 'pos', 'total' => 15000,
             'items' => [['producto_id' => $this->producto->id, 'cant' => 1, 'precio' => 15000]],
-            'medio_pago' => 'tarjeta',
+            'medio_pago' => 'tarjeta', 'idempotency_key' => $this->claveUnica(),
         ]]);
 
         $respuesta->assertOk()->assertJson(['message' => 'Venta guardada']);
@@ -203,11 +207,18 @@ class CobroUnicoYRespuestaCajaTest extends TestCase
         $pendiente = $this->facturaPos($this->mesaNormal());
         Sanctum::actingAs($this->cocina());
 
+        // Actualiza datos del cliente de la venta pendiente
+        $this->putJson("/api/caja/{$pendiente->id}", ['invoice' => [
+            'factura_id' => $pendiente->id, 'cliente' => ['nombre' => 'Cliente Mesa', 'nit' => '900'],
+        ]])->assertOk()->assertJson(['message' => 'Venta actualizada']);
+        $this->assertDatabaseHas('facturas', ['id' => $pendiente->id, 'persona' => 'Cliente Mesa', 'nit' => '900', 'estatus' => 'pendiente']);
+
+        // Etapa 04: ya no registra pagos ni cambia totales de una venta no cobrada
         $this->putJson("/api/caja/{$pendiente->id}", ['invoice' => [
             'factura_id' => $pendiente->id, 'total' => 12000, 'medio_pago' => 'qr',
-        ]])->assertOk()->assertJson(['message' => 'Venta actualizada']);
-
-        $this->assertDatabaseHas('metodos_pago', ['factura_id' => $pendiente->id, 'metodo' => 'qr', 'valor' => 12000]);
+        ]])->assertStatus(422);
+        $this->assertDatabaseCount('metodos_pago', 0);
+        $this->assertDatabaseHas('facturas', ['id' => $pendiente->id, 'monto_total' => 10000]);
     }
 
     public function test_la_rectificacion_administrativa_sigue_separada_del_cobro(): void

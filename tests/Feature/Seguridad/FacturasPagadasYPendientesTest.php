@@ -75,7 +75,7 @@ class FacturasPagadasYPendientesTest extends TestCase
         // Cobro desde la mesa
         $this->actingAs($cocina);
         $this->get("/admin/mesas/{$mesa->id}/checkout")->assertOk();
-        $this->post("/admin/mesas/{$mesa->id}/checkout/pay", ['monto_efectivo' => 10000])->assertRedirect(route('admin.mesas'));
+        $this->cobrarMesa($mesa, ['monto_efectivo' => 10000], $pendiente)->assertRedirect(route('admin.mesas'));
         $this->assertDatabaseHas('facturas', ['id' => $pendiente->id, 'estatus' => 'pagado']);
 
         // Tras el cobro sigue visible: se pagó (actualizó) dentro del turno abierto
@@ -107,7 +107,7 @@ class FacturasPagadasYPendientesTest extends TestCase
 
         $respuesta = $this->postJson('/api/caja', ['invoice' => [
             'factura_id' => $pendiente->id, 'mesa_id' => $mesa->id, 'tipo' => 'pos', 'total' => 10000,
-            'items' => [], 'medio_pago' => 'efectivo',
+            'items' => [], 'medio_pago' => 'efectivo', 'idempotency_key' => $this->claveUnica(),
         ]]);
 
         $respuesta->assertOk()->assertJson(['factura_id' => $pendiente->id]);

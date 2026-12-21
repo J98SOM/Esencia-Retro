@@ -128,7 +128,7 @@ class AccionesAdministrativasTest extends TestCase
 
         $mesa = $this->mesaNormal();
         $factura = $this->facturaPos($mesa);
-        $this->post("/admin/mesas/{$mesa->id}/checkout/pay", ['monto_efectivo' => 10000])->assertRedirect(route('admin.mesas'));
+        $this->cobrarMesa($mesa, ['monto_efectivo' => 10000], $factura)->assertRedirect(route('admin.mesas'));
         $this->assertDatabaseHas('facturas', ['id' => $factura->id, 'estatus' => 'pagado']);
     }
 

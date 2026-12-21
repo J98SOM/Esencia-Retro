@@ -2,69 +2,60 @@
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\FacturaYaCobrada;
+use App\Exceptions\OperacionRechazada;
 use App\Models\Factura;
-use App\Models\MetodoPago;
-use App\Models\ProductoXFactura;
-use App\Models\RealtimeEvent;
-use App\Models\AperturaCaja;
+use App\Models\Mesa;
 use App\Models\User;
 use App\Support\AccesoFacturas;
+use App\Support\Caja\Arqueo;
+use App\Support\Caja\MetodosPago;
+use App\Support\Caja\TurnoCaja;
+use App\Support\Consecutivos;
+use App\Support\Dinero;
 use App\Support\EstadoFactura;
+use App\Support\Idempotencia;
+use App\Support\Notificar;
+use App\Support\Ventas\CobroPos;
+use App\Support\Ventas\PedidoPos;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 /**
+ * Caja POS: turno (apertura/cierre/arqueo) y ventas/cobros por API.
+ *
  * La autorización se aplica en las rutas (middleware "permiso:caja.operar",
- * ver routes/web.php, routes/api.php y App\Support\Permisos).
+ * "permiso:caja.abrir_cerrar"; ver routes/web.php, routes/api.php y
+ * App\Support\Permisos). Las reglas monetarias, de idempotencia, de turno y de
+ * inventario están en App\Support\Ventas y App\Support\Caja.
  */
 class CajaController extends Controller
 {
-
-    /**
-     * Show caja view with next invoice number precomputed for 'pos' tipo.
-     */
     public function index(Request $request)
     {
-        $max = DB::table('facturas')->where('tipo', 'pos')->select(DB::raw('MAX(CAST(numero_orden AS UNSIGNED)) as max'))->value('max');
-        $next = $max ? intval($max) + 1 : 1;
-        $nextStr = str_pad($next, 4, '0', STR_PAD_LEFT);
-
-        // If the modal sent a preload payload, pass it to the view and clear it from session
         $cajaPreload = $request->session()->get('caja_preload');
         if ($cajaPreload) {
             $request->session()->forget('caja_preload');
         }
 
-        $activeCaja = AperturaCaja::where('estado', 'abierta')->first();
+        $activeCaja = TurnoCaja::actual();
         $usuarios = User::orderBy('name')->get();
 
         // El arqueo del turno (ventas por método de pago y productos vendidos) es
         // información financiera: solo se calcula con "ventas.consultar".
-        $ventasMetodos = [];
+        $arqueo = null;
         $productosVendidos = [];
         if ($activeCaja && Gate::allows('ventas.consultar')) {
-            $ventasMetodos = DB::table('metodos_pago')
-                ->join('facturas', 'metodos_pago.factura_id', '=', 'facturas.id')
-                ->where(function ($q) use ($activeCaja) {
-                    $q->where('facturas.id', '>', $activeCaja->last_factura_id)
-                      ->orWhere('metodos_pago.created_at', '>=', $activeCaja->fecha_apertura)
-                      ->orWhere('facturas.updated_at', '>=', $activeCaja->fecha_apertura);
-                })
-                ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA)
-                ->select('metodos_pago.metodo', DB::raw('SUM(metodos_pago.valor) as total'))
-                ->groupBy('metodos_pago.metodo')
-                ->get();
+            $arqueo = Arqueo::calcular($activeCaja);
 
             $productosVendidos = DB::table('productosxfactura')
                 ->join('facturas', 'productosxfactura.factura_id', '=', 'facturas.id')
                 ->leftJoin('productos', 'productosxfactura.producto_id', '=', 'productos.id')
-                ->where(function ($q) use ($activeCaja) {
-                    $q->where('facturas.id', '>', $activeCaja->last_factura_id)
-                      ->orWhere('facturas.updated_at', '>=', $activeCaja->fecha_apertura);
-                })
+                ->where('facturas.apertura_caja_id', $activeCaja->id)
+                ->where('facturas.tipo', 'pos')
                 ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA)
                 ->select(
                     'productosxfactura.producto_id',
@@ -78,338 +69,196 @@ class CajaController extends Controller
         }
 
         return view('alquiler.caja', [
-            'nextInvoiceNo' => $nextStr,
+            'nextInvoiceNo' => Consecutivos::vistaPrevia('pos'),
             'cajaPreload' => $cajaPreload,
             'activeCaja' => $activeCaja,
             'usuarios' => $usuarios,
-            'ventasMetodos' => $ventasMetodos,
+            'arqueo' => $arqueo,
             'productosVendidos' => $productosVendidos,
         ]);
     }
 
-    /**
-     * Abrir la caja con un monto inicial y un trabajador responsable.
-     */
+    /** Abrir la caja (solo administración; nunca dos cajas abiertas). */
     public function apertura(Request $request)
     {
         $request->validate([
             'trabajador' => 'required|string|max:255',
-            'monto_inicial' => 'required|numeric|min:0',
-            'notas' => 'nullable|string',
+            'monto_inicial' => 'required',
+            'notas' => 'nullable|string|max:2000',
         ]);
 
-        // Asegurarse de que no haya una caja ya abierta
-        $exists = AperturaCaja::where('estado', 'abierta')->exists();
-        if ($exists) {
-            return redirect()->back()->with('error', 'Ya existe una caja abierta.');
+        try {
+            TurnoCaja::abrir($request->user(), $request->input('trabajador'), $request->input('monto_inicial'), $request->input('notas'));
+        } catch (OperacionRechazada $e) {
+            return redirect()->back()->with('error', $e->getMessage());
         }
-
-        $maxFacturaId = DB::table('facturas')->max('id') ?: 0;
-
-        AperturaCaja::create([
-            'trabajador' => $request->trabajador,
-            'last_factura_id' => $maxFacturaId,
-            'monto_inicial' => $request->monto_inicial,
-            'fecha_apertura' => now(),
-            'estado' => 'abierta',
-            'notas' => $request->notas,
-        ]);
 
         return redirect()->back()->with('success', 'Caja abierta correctamente.');
     }
 
+    /** Cerrar la caja congelando el arqueo (espera a las ventas en curso). */
     public function cierre(Request $request)
     {
         $request->validate([
-            'monto_final' => 'required|numeric|min:0',
-            'notas' => 'nullable|string',
+            'monto_final' => 'required',
+            'notas' => 'nullable|string|max:2000',
         ]);
 
-        $activeCaja = AperturaCaja::where('estado', 'abierta')->first();
-        if (!$activeCaja) {
-            return redirect()->back()->with('error', 'No hay ninguna caja abierta para cerrar.');
+        try {
+            $cierre = TurnoCaja::cerrar($request->user(), $request->input('monto_final'), $request->input('notas'));
+        } catch (OperacionRechazada $e) {
+            return redirect()->back()->with('error', $e->getMessage());
         }
 
-        // Calcular ventas por método de pago para congelar en base de datos
-        $ventasMetodos = DB::table('metodos_pago')
-            ->join('facturas', 'metodos_pago.factura_id', '=', 'facturas.id')
-            ->where(function ($q) use ($activeCaja) {
-                $q->where('facturas.id', '>', $activeCaja->last_factura_id)
-                  ->orWhere('metodos_pago.created_at', '>=', $activeCaja->fecha_apertura)
-                  ->orWhere('facturas.updated_at', '>=', $activeCaja->fecha_apertura);
-            })
-            ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA)
-            ->select('metodos_pago.metodo', DB::raw('SUM(metodos_pago.valor) as total'))
-            ->groupBy('metodos_pago.metodo')
-            ->get();
+        $mensaje = 'Caja cerrada correctamente. Efectivo esperado: '.Dinero::formato($cierre['arqueo']['efectivo_esperado'])
+            .'; diferencia: '.Dinero::formato($cierre['arqueo']['diferencia']).'.';
 
-        $efectivo = 0;
-        $tarjeta = 0;
-        $qr = 0;
-
-        foreach($ventasMetodos as $v) {
-            $m = strtolower($v->metodo);
-            if (str_contains($m, 'tarjeta') || str_contains($m, 'pos') || str_contains($m, 'visa') || str_contains($m, 'mastercard')) {
-                $tarjeta += $v->total;
-            } elseif (str_contains($m, 'efectivo')) {
-                $efectivo += $v->total;
-            } else {
-                $qr += $v->total;
-            }
-        }
-
-        $activeCaja->update([
-            'monto_final' => $request->monto_final,
-            'ventas_efectivo' => $efectivo,
-            'ventas_tarjeta' => $tarjeta,
-            'ventas_qr' => $qr,
-            'fecha_cierre' => now(),
-            'estado' => 'cerrada',
-            'notas' => $activeCaja->notas . ($request->notas ? "\nNotas de Cierre: " . $request->notas : ""),
-        ]);
-
-        return redirect()->back()->with('success', 'Caja cerrada correctamente.');
+        return redirect()->back()->with('success', $mensaje);
     }
 
     /**
-     * Store a simple caja sale from the caja view.
+     * Registrar una venta POS o cobrar un pedido pendiente (API).
+     *
+     * - Con factura_id: cobra ESA factura POS pendiente con sus ítems y precios
+     *   registrados (no se reemplazan ítems ni se vuelve a tocar el inventario).
+     * - Sin factura_id: venta directa nueva (con o sin mesa) con precios del
+     *   servidor. Si la mesa indicada ya tiene un pedido pendiente, se exige
+     *   factura_id para no cobrar por accidente otro pedido.
+     * - Siempre con clave de idempotencia (cabecera Idempotency-Key o campo
+     *   invoice.idempotency_key).
      */
     public function store(Request $request)
     {
-        $invoiceInput = $request->input('invoice');
-        $invoice = [];
-
-        if (is_array($invoiceInput)) {
-            $invoice = $invoiceInput;
-        } elseif (is_string($invoiceInput) && $invoiceInput !== '') {
-            $decoded = json_decode($invoiceInput, true);
-            if (is_array($decoded)) {
-                $invoice = $decoded;
-            }
-        } elseif ($request->isJson()) {
-            $payload = $request->json()->all();
-            if (is_array($payload) && ! empty($payload)) {
-                $invoice = $payload;
-            }
-        }
-
-        if (empty($invoice)) {
+        $invoice = $this->leerInvoice($request);
+        if ($invoice === []) {
             return response()->json(['message' => 'Invoice payload missing'], 422);
         }
 
-        DB::beginTransaction();
-        try {
-            $tipo = $invoice['tipo'] ?? 'pos';
-            $max = DB::table('facturas')->where('tipo', $tipo)->select(DB::raw('MAX(CAST(numero_orden AS UNSIGNED)) as max'))->lockForUpdate()->value('max');
-            $next = $max ? intval($max) + 1 : 1;
-            $numeroOrden = str_pad($next, 4, '0', STR_PAD_LEFT);
-
-            // If a factura_id or mesa_id was provided and there's an existing pending factura,
-            // finalize (update) that same factura instead of creating a new one.
-            $mesaId = $invoice['mesa_id'] ?? null;
-            $facturaId = $invoice['factura_id'] ?? null;
-            $factura = null;
-
-            if ($facturaId) {
-                $factura = Factura::whereKey($facturaId)->lockForUpdate()->first();
-            }
-
-            if (! $factura && $mesaId) {
-                $factura = Factura::where('mesa_id', $mesaId)
-                    ->whereNotIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA)
-                    ->orderBy('fecha', 'desc')
-                    ->lockForUpdate()
-                    ->first();
-            }
-
-            $targetMesaId = $mesaId ?: ($factura ? $factura->mesa_id : null);
-
-            // Caja POS solo crea/opera facturas POS; nunca alquileres/eventos ni mesas
-            // administrativas sin el permiso correspondiente.
-            $mesaDestino = $targetMesaId ? \App\Models\Mesa::find($targetMesaId) : null;
-            if ($tipo !== 'pos'
-                || ($factura && ($factura->tipo !== 'pos' || ! AccesoFacturas::esVisible($factura)))
-                || ($mesaDestino && $mesaDestino->es_admin && ! \Illuminate\Support\Facades\Gate::allows('mesas.administrativas'))) {
-                DB::rollBack();
-                return response()->json(['message' => 'No tienes permisos para operar esta factura.'], 403);
-            }
-
-            // Cobro normal: una factura ya pagada (fila bloqueada arriba) nunca se
-            // vuelve a cobrar, para ningún rol. Sin cambios en ítems, pagos ni inventario.
-            if ($factura && ! AccesoFacturas::puedeCobrar($factura)) {
-                DB::rollBack();
-                return AccesoFacturas::respuestaYaCobrada($request);
-            }
-
-            if ($targetMesaId) {
-                $mesaObj = $mesaDestino;
-                if ($mesaObj && $mesaObj->es_admin) {
-                    $invoice['total'] = 0;
-                    $invoice['cambio'] = 0;
-                    if (!empty($invoice['items']) && is_array($invoice['items'])) {
-                        foreach ($invoice['items'] as $idx => $it) {
-                            if (isset($invoice['items'][$idx]['precio'])) {
-                                $invoice['items'][$idx]['precio'] = 0;
-                            }
-                            if (isset($invoice['items'][$idx]['precio_unitario'])) {
-                                $invoice['items'][$idx]['precio_unitario'] = 0;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if ($factura) {
-                $factura->tipo = $tipo;
-                $factura->numero_orden = $factura->numero_orden ?: $numeroOrden;
-                $factura->fecha = $invoice['fecha'] ?? $factura->fecha;
-                $factura->persona = $invoice['cliente']['nombre'] ?? $factura->persona;
-                $factura->nit = $invoice['cliente']['nit'] ?? $factura->nit;
-                $factura->direccion = $invoice['cliente']['direccion'] ?? $factura->direccion;
-                $factura->telefono = $invoice['cliente']['telefono'] ?? $factura->telefono;
-                $factura->ciudad = $invoice['cliente']['ciudad'] ?? $factura->ciudad;
-                $factura->orden_compra = $invoice['orden_compra'] ?? $factura->orden_compra;
-                $factura->observaciones = $invoice['observaciones'] ?? $factura->observaciones;
-                $factura->mesa_id = $mesaId ?? $factura->mesa_id;
-                $factura->estatus = 'pagada';
-                $factura->monto_total = $invoice['total'] ?? $factura->monto_total;
-                $factura->cambio = $invoice['cambio'] ?? ($factura->cambio ?? 0);
-                $factura->save();
-            }
-
-            if (! $factura) {
-                // Create a new factura; if mesa_id was provided associate it
-                $factura = Factura::create([
-                    'tipo' => $tipo,
-                    'numero_orden' => $numeroOrden,
-                    'fecha' => $invoice['fecha'] ?? now()->toDateString(),
-                    'persona' => $invoice['cliente']['nombre'] ?? 'Caja',
-                    'nit' => $invoice['cliente']['nit'] ?? null,
-                    'direccion' => $invoice['cliente']['direccion'] ?? null,
-                    'telefono' => $invoice['cliente']['telefono'] ?? null,
-                    'ciudad' => $invoice['cliente']['ciudad'] ?? null,
-                    'orden_compra' => $invoice['orden_compra'] ?? null,
-                    'observaciones' => $invoice['observaciones'] ?? null,
-                    'mesa_id' => $mesaId,
-                    'estatus' => 'pagada',
-                    'monto_total' => $invoice['total'] ?? 0,
-                    'cambio' => $invoice['cambio'] ?? 0,
-                ]);
-            }
-
-            ProductoXFactura::where('factura_id', $factura->id)->get()->each->delete();
-            if (! empty($invoice['items']) && is_array($invoice['items'])) {
-                $hasDescripcion = Schema::hasColumn('productosxfactura', 'descripcion');
-                $insertData = [];
-                $now = now();
-                foreach ($invoice['items'] as $it) {
-                    $data = [
-                        'producto_id' => $it['producto_id'] ?? null,
-                        'factura_id' => $factura->id,
-                        'cantidad' => $it['cant'] ?? ($it['cantidad'] ?? 0),
-                        'precio_unitario' => $it['precio'] ?? ($it['precio_unitario'] ?? 0),
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ];
-                    if ($hasDescripcion) {
-                        $data['descripcion'] = $it['desc'] ?? ($it['descripcion'] ?? null);
-                    }
-                    $insertData[] = $data;
-                }
-                if (!empty($insertData)) {
-                    foreach ($insertData as $data) {
-                        ProductoXFactura::create($data);
-                    }
-                }
-            }
-
-            MetodoPago::where('factura_id', $factura->id)->delete();
-            if (! empty($invoice['metodos']) && is_array($invoice['metodos'])) {
-                $metodosData = [];
-                $now = now();
-                foreach ($invoice['metodos'] as $mp) {
-                    $metodosData[] = ['factura_id' => $factura->id, 'metodo' => $mp['metodo'] ?? null, 'valor' => $mp['valor'] ?? 0, 'created_at' => $now, 'updated_at' => $now];
-                }
-                if (!empty($metodosData)) {
-                    MetodoPago::insert($metodosData);
-                }
-            } elseif (! empty($invoice['medio_pago'])) {
-                MetodoPago::create(['factura_id' => $factura->id, 'metodo' => $invoice['medio_pago'], 'valor' => $invoice['total'] ?? 0]);
-            }
-
-            DB::commit();
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            Log::error('Error creando venta caja: '.$e->getMessage(), ['exception' => $e]);
-
-            return response()->json(['message' => 'Error creando venta', 'error' => $e->getMessage()], 500);
+        // 1. Autorización y estado (antes de validar el resto del formato)
+        $tipo = $invoice['tipo'] ?? 'pos';
+        $facturaId = $invoice['factura_id'] ?? null;
+        $mesaId = $invoice['mesa_id'] ?? null;
+        if ($tipo !== 'pos') {
+            return $this->sinPermiso();
         }
 
-        // A partir de aquí la venta ya está confirmada: nada posterior puede
-        // convertir la respuesta en un error.
-        $this->registrarEventoPagada($factura);
+        $factura = $facturaId ? Factura::find($facturaId) : null;
+        if ($facturaId && ! $factura) {
+            return response()->json(['message' => 'Factura no encontrada'], 404);
+        }
+        $mesa = null;
+        if ($mesaId || $factura?->mesa_id) {
+            $mesa = Mesa::find($mesaId ?: $factura->mesa_id);
+            if (! $mesa) {
+                return response()->json(['message' => 'Mesa no encontrada'], 404);
+            }
+        }
+        if (($factura && ($factura->tipo !== 'pos' || ! AccesoFacturas::esVisible($factura)))
+            || ($mesa && $mesa->es_admin && ! Gate::allows('mesas.administrativas'))) {
+            return $this->sinPermiso();
+        }
+        if ($factura && $mesaId && (int) $factura->mesa_id !== (int) $mesaId) {
+            return response()->json(['message' => 'La factura indicada no pertenece a la mesa indicada.'], 409);
+        }
+        if ($factura && ! AccesoFacturas::puedeCobrar($factura) && ! $request->hasHeader('Idempotency-Key') && empty($invoice['idempotency_key'])) {
+            return AccesoFacturas::respuestaYaCobrada($request);
+        }
+
+        // 2. Formato de la operación
+        $clave = Idempotencia::claveDe($request, $invoice);
+        $pagos = $this->pagos($invoice);
+        $cliente = $this->datosCliente($invoice);
+        $lineas = [];
+        if ($factura) {
+            if (! empty($invoice['items'])) {
+                throw ValidationException::withMessages([
+                    'items' => 'Para cobrar un pedido existente no se envían ítems: se cobran los registrados en el pedido. Para modificarlo, hazlo desde la mesa.',
+                ]);
+            }
+        } else {
+            $lineas = $this->lineasDeVenta($invoice['items'] ?? null);
+        }
+        $totalEnviado = array_key_exists('total', $invoice) && $invoice['total'] !== null && $invoice['total'] !== ''
+            ? Dinero::aCentavos($invoice['total'], 'total') : null;
+
+        $usuario = $request->user();
+        $huella = [
+            $facturaId ? (int) $facturaId : null, $mesa?->id, $pagos, $totalEnviado, $cliente,
+            array_map(fn ($l) => [$l['producto']->id, $l['cantidad'], $l['componentes']], $lineas),
+        ];
+
+        // 3. Operación atómica e idempotente
+        $resultado = Idempotencia::ejecutar('venta_caja', $clave, $huella, function () use ($factura, $mesa, $lineas, $pagos, $cliente, $totalEnviado, $usuario) {
+            $turno = TurnoCaja::paraOperar();
+            $mesaBloqueada = $mesa ? Mesa::whereKey($mesa->id)->lockForUpdate()->firstOrFail() : null;
+
+            if ($factura) {
+                $objetivo = Factura::whereKey($factura->id)->lockForUpdate()->firstOrFail();
+                if (! AccesoFacturas::puedeCobrar($objetivo)) {
+                    throw new FacturaYaCobrada;
+                }
+                if ($cliente !== []) {
+                    $objetivo->forceFill($cliente);
+                }
+            } else {
+                if ($mesaBloqueada && ($pendiente = PedidoPos::pendienteDeMesa($mesaBloqueada))) {
+                    throw OperacionRechazada::conflicto(
+                        "La mesa tiene un pedido pendiente (orden #{$pendiente->numero_orden}). Indica su factura_id para cobrarlo."
+                    );
+                }
+                $objetivo = PedidoPos::abrir($mesaBloqueada, $usuario, $cliente + ['persona' => 'Caja']);
+                PedidoPos::agregar($objetivo, $mesaBloqueada, $lineas);
+            }
+
+            $totalServidor = PedidoPos::totalCentavos($objetivo, $mesaBloqueada);
+            if ($totalEnviado !== null && $totalEnviado !== $totalServidor) {
+                throw OperacionRechazada::conflicto(
+                    'El total enviado ('.Dinero::formato($totalEnviado).') no coincide con el calculado por el servidor ('
+                    .Dinero::formato($totalServidor).').'
+                );
+            }
+
+            $cobro = CobroPos::cobrar($objetivo, $mesaBloqueada, $turno, $usuario, $this->pagosResueltos($pagos, $totalServidor), 'pagada');
+
+            return [
+                'factura_id' => $objetivo->id,
+                'numero_orden' => $objetivo->numero_orden,
+                'mesa_id' => $objetivo->mesa_id,
+                'total' => Dinero::aDecimal($cobro['total']),
+                'cambio' => Dinero::aDecimal($cobro['cambio']),
+            ];
+        });
+
+        $datos = $resultado['datos'];
+        if (! $resultado['repetida']) {
+            $this->registrarEventoPagada($datos);
+            Notificar::pedido($datos['mesa_id'] ?? null);
+        }
 
         return response()->json([
-            'message' => 'Venta guardada',
-            'factura_id' => $factura->id,
-            'numero_orden' => $factura->numero_orden,
+            'message' => $resultado['repetida'] ? 'Venta ya registrada (reintento): no se duplicó.' : 'Venta guardada',
+            'repetida' => $resultado['repetida'],
+            'factura_id' => $datos['factura_id'],
+            'numero_orden' => $datos['numero_orden'],
+            'total' => $datos['total'],
+            'cambio' => $datos['cambio'],
             'redirect' => route('admin.alquiler.list'),
         ]);
     }
 
     /**
-     * Notifica en tiempo real una venta ya confirmada. Un fallo aquí se registra
-     * en el log, pero no revierte ni invalida la venta.
-     */
-    private function registrarEventoPagada(Factura $factura): void
-    {
-        try {
-            RealtimeEvent::record('factura.pagada', [
-                'entity_type' => 'factura',
-                'entity_id' => $factura->id,
-                'mesa_id' => $factura->mesa_id,
-                'tipo' => $factura->tipo,
-                'estatus' => $factura->estatus,
-                'numero_orden' => $factura->numero_orden,
-                'source' => 'caja',
-            ]);
-        } catch (\Throwable $e) {
-            Log::warning('Venta confirmada, pero no se pudo registrar el evento en tiempo real: '.$e->getMessage(), [
-                'factura_id' => $factura->id,
-            ]);
-        }
-    }
-
-    /**
-     * Update an existing caja factura (tipo 'pos').
+     * Actualizar datos del cliente de una venta POS pendiente.
+     *
+     * Ya no reemplaza ítems, totales ni métodos de pago: los ítems se modifican
+     * desde el pedido de la mesa (con inventario y precios del servidor) y los
+     * pagos solo se registran al cobrar.
      */
     public function update(Request $request, $id = null)
     {
-        $invoiceInput = $request->input('invoice');
-        $invoice = [];
-
-        if (is_array($invoiceInput)) {
-            $invoice = $invoiceInput;
-        } elseif (is_string($invoiceInput) && $invoiceInput !== '') {
-            $decoded = json_decode($invoiceInput, true);
-            if (is_array($decoded)) {
-                $invoice = $decoded;
-            }
-        } elseif ($request->isJson()) {
-            $payload = $request->json()->all();
-            if (is_array($payload) && ! empty($payload)) {
-                if (array_key_exists('invoice', $payload) && is_array($payload['invoice'])) {
-                    $invoice = $payload['invoice'];
-                } else {
-                    $invoice = $payload;
-                }
-            }
-        }
-
+        $invoice = $this->leerInvoice($request, true);
         if ((empty($invoice) || empty($invoice['factura_id'])) && $id) {
             $invoice['factura_id'] = $id;
         }
-
         if (empty($invoice) || empty($invoice['factura_id'])) {
             return response()->json(['message' => 'Invoice or factura_id missing'], 422);
         }
@@ -418,115 +267,178 @@ class CajaController extends Controller
         if (! $factura) {
             return response()->json(['message' => 'Factura no encontrada'], 404);
         }
-
-        // Los endpoints de Caja POS solo operan facturas POS (nunca alquileres/eventos)
-        // dentro del alcance del usuario
         if ($factura->tipo !== 'pos' || ! AccesoFacturas::esVisible($factura)) {
             return response()->json(['message' => 'No tienes permisos para modificar esta factura.'], 403);
         }
-
-        // Cobro normal: actualizar la venta reemplaza ítems y métodos de pago, así que
-        // una factura ya pagada nunca pasa por aquí (para ningún rol).
         if (! AccesoFacturas::puedeCobrar($factura)) {
             return AccesoFacturas::respuestaYaCobrada($request);
         }
-
-        if ($factura->mesa_id) {
-            $mesaObj = \App\Models\Mesa::find($factura->mesa_id);
-            if ($mesaObj && $mesaObj->es_admin && ! \Illuminate\Support\Facades\Gate::allows('mesas.administrativas')) {
-                return response()->json(['message' => 'No tienes permisos para modificar esta factura.'], 403);
-            }
-            if ($mesaObj && $mesaObj->es_admin) {
-                $invoice['total'] = 0;
-                $invoice['cambio'] = 0;
-                if (!empty($invoice['items']) && is_array($invoice['items'])) {
-                    foreach ($invoice['items'] as $idx => $it) {
-                        if (isset($invoice['items'][$idx]['precio'])) {
-                            $invoice['items'][$idx]['precio'] = 0;
-                        }
-                        if (isset($invoice['items'][$idx]['precio_unitario'])) {
-                            $invoice['items'][$idx]['precio_unitario'] = 0;
-                        }
-                    }
-                }
-            }
+        if ($factura->mesa_id && Mesa::whereKey($factura->mesa_id)->where('es_admin', true)->exists() && ! Gate::allows('mesas.administrativas')) {
+            return response()->json(['message' => 'No tienes permisos para modificar esta factura.'], 403);
         }
 
-        DB::beginTransaction();
-        try {
-            // Revalidar sobre la fila bloqueada: impide que dos peticiones simultáneas
-            // (o una cobrada entre la comprobación anterior y ahora) se cobren dos veces.
-            $factura = Factura::whereKey($factura->id)->lockForUpdate()->first();
-            if (! AccesoFacturas::puedeCobrar($factura)) {
-                DB::rollBack();
-                return AccesoFacturas::respuestaYaCobrada($request);
-            }
-
-            $factura->update([
-                'fecha' => $invoice['fecha'] ?? $factura->fecha,
-                'persona' => $invoice['cliente']['nombre'] ?? $factura->persona,
-                'nit' => $invoice['cliente']['nit'] ?? $factura->nit,
-                'direccion' => $invoice['cliente']['direccion'] ?? $factura->direccion,
-                'telefono' => $invoice['cliente']['telefono'] ?? $factura->telefono,
-                'ciudad' => $invoice['cliente']['ciudad'] ?? $factura->ciudad,
-                'orden_compra' => $invoice['orden_compra'] ?? $factura->orden_compra,
-                'observaciones' => $invoice['observaciones'] ?? $factura->observaciones,
-                'monto_total' => $invoice['total'] ?? $factura->monto_total,
+        $noPermitidos = array_values(array_intersect(array_keys($invoice), ['items', 'metodos', 'medio_pago', 'total', 'cambio', 'estatus', 'monto_total']));
+        if ($noPermitidos !== []) {
+            throw ValidationException::withMessages([
+                'invoice' => 'Esta operación solo actualiza los datos del cliente. Los productos se modifican desde la mesa y los pagos se registran al cobrar ('
+                    .implode(', ', $noPermitidos).').',
             ]);
-
-            // Recreate items
-            ProductoXFactura::where('factura_id', $factura->id)->get()->each->delete();
-            if (! empty($invoice['items']) && is_array($invoice['items'])) {
-                $hasDescripcion = Schema::hasColumn('productosxfactura', 'descripcion');
-                $insertData = [];
-                $now = now();
-                foreach ($invoice['items'] as $it) {
-                    $data = [
-                        'producto_id' => $it['producto_id'] ?? null,
-                        'factura_id' => $factura->id,
-                        'cantidad' => $it['cant'] ?? ($it['cantidad'] ?? 0),
-                        'precio_unitario' => $it['precio'] ?? ($it['precio_unitario'] ?? 0),
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ];
-                    if ($hasDescripcion) {
-                        $data['descripcion'] = $it['desc'] ?? ($it['descripcion'] ?? null);
-                    }
-                    $insertData[] = $data;
-                }
-                if (!empty($insertData)) {
-                    foreach ($insertData as $data) {
-                        ProductoXFactura::create($data);
-                    }
-                }
-            }
-
-            // Recreate metodos
-            MetodoPago::where('factura_id', $factura->id)->delete();
-            if (! empty($invoice['metodos']) && is_array($invoice['metodos'])) {
-                $metodosData = [];
-                $now = now();
-                foreach ($invoice['metodos'] as $mp) {
-                    $metodosData[] = ['factura_id' => $factura->id, 'metodo' => $mp['metodo'] ?? null, 'valor' => $mp['valor'] ?? 0, 'created_at' => $now, 'updated_at' => $now];
-                }
-                if (!empty($metodosData)) {
-                    MetodoPago::insert($metodosData);
-                }
-            } elseif (! empty($invoice['medio_pago'])) {
-                MetodoPago::create(['factura_id' => $factura->id, 'metodo' => $invoice['medio_pago'], 'valor' => $invoice['total'] ?? 0]);
-            }
-
-            DB::commit();
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            Log::error('Error actualizando venta caja: '.$e->getMessage(), ['exception' => $e]);
-
-            return response()->json(['message' => 'Error actualizando venta', 'error' => $e->getMessage()], 500);
         }
 
-        // Venta ya confirmada: el evento en tiempo real no puede invalidar la respuesta
-        $this->registrarEventoPagada($factura);
+        $cliente = $this->datosCliente($invoice);
+        DB::transaction(function () use ($factura, $cliente) {
+            $bloqueada = Factura::whereKey($factura->id)->lockForUpdate()->firstOrFail();
+            if (! AccesoFacturas::puedeCobrar($bloqueada)) {
+                throw new FacturaYaCobrada;
+            }
+            $bloqueada->forceFill($cliente)->save();
+        }, 3);
 
         return response()->json(['message' => 'Venta actualizada', 'factura_id' => $factura->id]);
+    }
+
+    // ---------------------------------------------------------------------
+
+    private function leerInvoice(Request $request, bool $aceptarEnvoltura = false): array
+    {
+        $entrada = $request->input('invoice');
+        if (is_array($entrada)) {
+            return $entrada;
+        }
+        if (is_string($entrada) && $entrada !== '') {
+            $decodificado = json_decode($entrada, true);
+
+            return is_array($decodificado) ? $decodificado : [];
+        }
+        if ($request->isJson()) {
+            $payload = $request->json()->all();
+            if ($aceptarEnvoltura && is_array($payload['invoice'] ?? null)) {
+                return $payload['invoice'];
+            }
+
+            return is_array($payload) ? $payload : [];
+        }
+
+        return [];
+    }
+
+    private function sinPermiso()
+    {
+        return response()->json(['message' => 'No tienes permisos para operar esta factura.'], 403);
+    }
+
+    /**
+     * Pagos declarados: monto_efectivo/monto_tarjeta/monto_qr, o una lista
+     * "metodos" [{metodo, valor}], o un único "medio_pago" (pago exacto por ese
+     * método: su valor es el total calculado por el servidor).
+     *
+     * @return array{efectivo:int, tarjeta:int, qr:int}|array{exacto:string}
+     */
+    private function pagos(array $invoice): array
+    {
+        if (isset($invoice['monto_efectivo']) || isset($invoice['monto_tarjeta']) || isset($invoice['monto_qr'])) {
+            return CobroPos::pagosDesdeMontos($invoice['monto_efectivo'] ?? 0, $invoice['monto_tarjeta'] ?? 0, $invoice['monto_qr'] ?? 0);
+        }
+
+        if (! empty($invoice['metodos'])) {
+            if (! is_array($invoice['metodos']) || count($invoice['metodos']) > 10) {
+                throw ValidationException::withMessages(['metodos' => 'Métodos de pago inválidos.']);
+            }
+            $pagos = [MetodosPago::EFECTIVO => 0, MetodosPago::TARJETA => 0, MetodosPago::QR => 0];
+            foreach ($invoice['metodos'] as $metodo) {
+                $nombre = strtolower(trim((string) ($metodo['metodo'] ?? '')));
+                if (! in_array($nombre, MetodosPago::POS, true)) {
+                    throw ValidationException::withMessages(['metodos' => 'Método de pago no admitido: usa efectivo, tarjeta o qr.']);
+                }
+                $pagos[$nombre] += Dinero::aCentavos($metodo['valor'] ?? null, "valor en {$nombre}");
+            }
+
+            return $pagos;
+        }
+
+        $unico = strtolower(trim((string) ($invoice['medio_pago'] ?? '')));
+        if (in_array($unico, MetodosPago::POS, true)) {
+            return ['exacto' => $unico];
+        }
+
+        throw ValidationException::withMessages(['metodos' => 'Indica el pago: efectivo, tarjeta o qr (con sus montos) o un medio_pago único.']);
+    }
+
+    /** Resuelve el pago exacto por un único medio contra el total del servidor. */
+    private function pagosResueltos(array $pagos, int $totalServidor): array
+    {
+        if (! isset($pagos['exacto'])) {
+            return $pagos;
+        }
+        $resuelto = [MetodosPago::EFECTIVO => 0, MetodosPago::TARJETA => 0, MetodosPago::QR => 0];
+        $resuelto[$pagos['exacto']] = $totalServidor;
+
+        return $resuelto;
+    }
+
+    private function datosCliente(array $invoice): array
+    {
+        $validos = Validator::make($invoice, [
+            'cliente' => 'nullable|array',
+            'cliente.nombre' => 'nullable|string|max:255',
+            'cliente.nit' => 'nullable|string|max:255',
+            'cliente.direccion' => 'nullable|string|max:255',
+            'cliente.telefono' => 'nullable|string|max:255',
+            'cliente.ciudad' => 'nullable|string|max:255',
+            'orden_compra' => 'nullable|string|max:255',
+            'observaciones' => 'nullable|string|max:2000',
+        ])->validate();
+
+        return array_filter([
+            'persona' => $validos['cliente']['nombre'] ?? null,
+            'nit' => $validos['cliente']['nit'] ?? null,
+            'direccion' => $validos['cliente']['direccion'] ?? null,
+            'telefono' => $validos['cliente']['telefono'] ?? null,
+            'ciudad' => $validos['cliente']['ciudad'] ?? null,
+            'orden_compra' => $validos['orden_compra'] ?? null,
+            'observaciones' => $validos['observaciones'] ?? null,
+        ], fn ($valor) => $valor !== null && $valor !== '');
+    }
+
+    /** Ítems de una venta directa: producto existente y cantidad entera; el precio lo pone el servidor. */
+    private function lineasDeVenta(mixed $items): array
+    {
+        if (! is_array($items) || $items === []) {
+            throw ValidationException::withMessages(['items' => 'La venta necesita al menos un producto.']);
+        }
+
+        $cantidades = [];
+        $componentes = [];
+        foreach ($items as $item) {
+            $productoId = is_array($item) ? ($item['producto_id'] ?? null) : null;
+            if ($productoId === null || $productoId === '') {
+                throw ValidationException::withMessages(['items' => 'Cada ítem de Caja POS debe ser un producto registrado (los conceptos libres solo existen en alquileres).']);
+            }
+            $clave = (string) $productoId;
+            if (array_key_exists($clave, $cantidades)) {
+                throw ValidationException::withMessages(['items' => 'Producto repetido en la venta: agrúpalo en una sola línea.']);
+            }
+            $cantidad = $item['cantidad'] ?? ($item['cant'] ?? null);
+            $cantidades[$clave] = is_string($cantidad) || is_int($cantidad) ? $cantidad : 'x';
+            if (! empty($item['componentes'])) {
+                $componentes[$clave] = $item['componentes'];
+            }
+        }
+
+        return PedidoPos::validarLineas($cantidades, $componentes);
+    }
+
+    /** Notifica una venta ya confirmada; un fallo aquí nunca invalida la venta. */
+    private function registrarEventoPagada(array $datos): void
+    {
+        Notificar::evento('factura.pagada', [
+            'entity_type' => 'factura',
+            'entity_id' => $datos['factura_id'],
+            'mesa_id' => $datos['mesa_id'] ?? null,
+            'tipo' => 'pos',
+            'estatus' => 'pagada',
+            'numero_orden' => $datos['numero_orden'] ?? null,
+            'source' => 'caja',
+        ]);
     }
 }

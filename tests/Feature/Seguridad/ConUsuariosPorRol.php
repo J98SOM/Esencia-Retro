@@ -9,6 +9,9 @@ use App\Models\Role;
 use App\Models\User;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
+use App\Models\Producto;
+use App\Models\ProductoXFactura;
 
 /**
  * Utilidades compartidas por las pruebas de autorización.
@@ -73,9 +76,13 @@ trait ConUsuariosPorRol
         ]);
     }
 
+    /**
+     * Factura POS de 10.000 con un ítem real (1 x 10.000): desde la etapa 04 el
+     * total de un cobro se calcula siempre desde los ítems registrados.
+     */
     protected function facturaPos(?Mesa $mesa = null, string $estatus = 'pendiente'): Factura
     {
-        return Factura::create([
+        $factura = Factura::create([
             'tipo' => 'pos',
             'numero_orden' => '0001',
             'fecha' => now(),
@@ -84,6 +91,34 @@ trait ConUsuariosPorRol
             'monto_total' => 10000,
             'cambio' => 0,
         ]);
+        ProductoXFactura::create([
+            'factura_id' => $factura->id,
+            'producto_id' => Producto::create(['nombre' => 'Producto de prueba', 'precio' => 10000, 'categoria' => 'comida'])->id,
+            'cantidad' => 1,
+            'precio_unitario' => 10000,
+            'descripcion' => 'Producto de prueba',
+        ]);
+
+        return $factura;
+    }
+
+    protected function claveUnica(): string
+    {
+        return 'prueba-'.Str::uuid();
+    }
+
+    /**
+     * Cobro de la mesa por el formulario real: identifica la factura pendiente
+     * (o la indicada) y envía una clave de idempotencia nueva.
+     */
+    protected function cobrarMesa(Mesa $mesa, array $montos, ?Factura $factura = null, array $extra = [], bool $json = false)
+    {
+        $factura ??= Factura::where('mesa_id', $mesa->id)->where('tipo', 'pos')->latest('id')->firstOrFail();
+        $datos = $montos + $extra + ['factura_id' => $factura->id, 'idempotency_key' => $this->claveUnica()];
+
+        return $json
+            ? $this->postJson("/admin/mesas/{$mesa->id}/checkout/pay", $datos, ['X-Requested-With' => 'XMLHttpRequest'])
+            : $this->post("/admin/mesas/{$mesa->id}/checkout/pay", $datos);
     }
 
     protected function facturaAlquiler(): Factura

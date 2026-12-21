@@ -14,7 +14,30 @@ class Factura extends Model
     protected $fillable = [
         'tipo', 'numero_orden', 'fecha', 'persona', 'nit', 'direccion', 'telefono', 'ciudad',
         'orden_compra', 'observaciones', 'mesa_id', 'estatus', 'monto_total', 'cambio',
+        'apertura_caja_id', 'pagada_at', 'creado_por', 'cobrado_por',
     ];
+
+    protected $casts = [
+        'pagada_at' => 'datetime',
+    ];
+
+    /** Turno de caja en el que se recibió el dinero (NULL en históricos). */
+    public function aperturaCaja()
+    {
+        return $this->belongsTo(AperturaCaja::class, 'apertura_caja_id');
+    }
+
+    /** Trabajador que abrió el pedido o registró la venta (NULL en históricos). */
+    public function creador()
+    {
+        return $this->belongsTo(User::class, 'creado_por');
+    }
+
+    /** Trabajador que realizó el cobro (NULL en históricos). */
+    public function cajero()
+    {
+        return $this->belongsTo(User::class, 'cobrado_por');
+    }
 
     public function productos()
     {

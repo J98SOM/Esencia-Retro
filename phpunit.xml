@@ -11,6 +11,10 @@
         <testsuite name="Feature">
             <directory>tests/Feature</directory>
         </testsuite>
+        <!-- Concurrencia real: procesos PHP y conexiones MySQL independientes (base *_testing) -->
+        <testsuite name="Concurrencia">
+            <directory>tests/Concurrencia</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>

@@ -240,12 +240,14 @@ class AccesosSecundariosTest extends TestCase
         $pagada = $this->facturaPos($mesa);
         $pagada->forceFill(['estatus' => ' Pagada '])->save();
         $producto = Producto::create(['nombre' => 'Jugo', 'precio' => 4000, 'categoria' => 'bebidas']);
+        $itemsAntes = ProductoXFactura::where('factura_id', $pagada->id)->count();
 
         $this->actingAs($this->mesero())->post("/admin/mesas/{$mesa->id}/pedido/add", [
             'producto_id' => $producto->id, 'cantidad' => 1,
         ]);
 
-        $this->assertSame(0, ProductoXFactura::where('factura_id', $pagada->id)->count());
+        // La factura pagada no recibe ítems nuevos: se abre otro pedido
+        $this->assertSame($itemsAntes, ProductoXFactura::where('factura_id', $pagada->id)->count());
         $this->assertSame(2, Factura::where('mesa_id', $mesa->id)->count());
     }
 

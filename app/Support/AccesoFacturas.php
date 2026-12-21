@@ -125,9 +125,11 @@ final class AccesoFacturas
     }
 
     /**
-     * Turno abierto: mismo criterio que usa CajaController para el arqueo
-     * (facturas creadas después de la apertura o actualizadas desde entonces).
-     * Además, siempre las facturas pendientes de cobro, de cualquier turno.
+     * Turno abierto: facturas cobradas en ese turno (apertura_caja_id, el mismo
+     * criterio del arqueo) y, por compatibilidad con facturas anteriores a esa
+     * columna, las creadas después de la apertura sin turno registrado. Ya no se
+     * usa updated_at (cualquier edición lo cambia). Además, siempre las
+     * facturas pendientes de cobro, de cualquier turno.
      */
     private static function limitarAlTurnoYPendientes(Builder $query): void
     {
@@ -137,8 +139,9 @@ final class AccesoFacturas
             $q->whereNotIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
 
             if ($turno) {
-                $q->orWhere('facturas.id', '>', $turno->last_factura_id)
-                    ->orWhere('facturas.updated_at', '>=', $turno->fecha_apertura);
+                $q->orWhere('facturas.apertura_caja_id', $turno->id)
+                    ->orWhere(fn ($legado) => $legado->whereNull('facturas.apertura_caja_id')
+                        ->where('facturas.id', '>', $turno->last_factura_id));
             }
         });
     }

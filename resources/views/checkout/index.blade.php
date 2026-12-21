@@ -241,8 +241,17 @@
                 </div>
 
                 <div class="mt-8 pt-4">
+                    @if(session('error') || $errors->any())
+                        <div class="mb-4 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-sm font-bold" role="alert">
+                            {{ session('error') ?: $errors->first() }}
+                        </div>
+                    @endif
                     <form id="checkout-form" action="{{ route('admin.checkout.pay', ['id' => $mesaId]) }}" method="POST">
                         @csrf
+                        {{-- El cobro identifica la factura y el total que se está viendo; la clave evita cobros duplicados --}}
+                        <input type="hidden" name="factura_id" value="{{ $factura->id }}">
+                        <input type="hidden" name="total_esperado" value="{{ $totalEsperado }}">
+                        <input type="hidden" name="idempotency_key" value="{{ $claveCobro }}">
                         <input type="hidden" name="monto_efectivo" id="hidden-efectivo" value="0">
                         <input type="hidden" name="monto_tarjeta" id="hidden-tarjeta" value="0">
                         <input type="hidden" name="monto_qr" id="hidden-qr" value="0">
@@ -330,7 +339,7 @@
                 const received = valEfectivo + valTarjeta + valQr;
                 receivedEl.textContent = '$' + new Intl.NumberFormat('es-CO').format(received);
                 
-                // Change is normally only given from cash, but for simplicity here we compute overall change
+                // El cambio solo sale del efectivo (misma regla que valida el servidor)
                 const change = Math.max(0, received - total);
                 changeEl.textContent = '$' + new Intl.NumberFormat('es-CO').format(change);
                 
@@ -383,6 +392,17 @@
                         alert('El monto recibido es menor al total a pagar.');
                         return;
                     }
+                    if (valTarjeta + valQr > total) {
+                        alert('Tarjeta y QR no pueden superar el total: el cambio solo se entrega en efectivo.');
+                        return;
+                    }
+                    // Evita un segundo envío por doble clic (el servidor además es idempotente)
+                    if (checkoutForm.dataset.enviando === '1') {
+                        return;
+                    }
+                    checkoutForm.dataset.enviando = '1';
+                    const botonPagar = checkoutForm.querySelector('button[type="submit"]');
+                    if (botonPagar) botonPagar.disabled = true;
 
                     if(confirm('¿Desea imprimir el ticket de la factura cobrada?')) {
                         const printWindow = window.open('', '_blank', 'width=400,height=600');
