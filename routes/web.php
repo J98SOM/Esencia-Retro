@@ -360,7 +360,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     // alquiler asociado a la mesa ni una factura ya pagada).
     $datosPedido = function (Mesa $mesa) {
         $factura = PedidoPos::pendienteDeMesa($mesa, false);
-        $factura?->load(['productos.producto', 'productos.petacoItems.producto']);
+        $factura?->load(['productos' => fn ($q) => $q->orderBy('id'), 'productos.producto', 'productos.estatusTracking', 'productos.petacoItems.producto']);
         $items = $factura ? $factura->productos : [];
         $total = $factura ? PedidoPos::totalCentavos($factura, $mesa) / 100 : 0;
 
@@ -523,10 +523,21 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
                 return ['mensaje' => 'Producto eliminado.', 'evento' => "Se quitó {$nombre} de :mesa"];
             }
 
-            if ($cantidad > (float) $item->cantidad && $item->producto) {
-                PedidoPos::exigirVendible($item->producto, true); // no se venden más unidades de un producto archivado
+            $actual = (int) round((float) $item->getRawOriginal('cantidad'));
+            if ($cantidad > $actual) {
+                // Aumento: si la línea ya está en preparación o entregada, las unidades
+                // nuevas forman un ítem PENDIENTE aparte (no se marcan como preparadas)
+                $destino = PedidoPos::aumentar($item, $factura, $mesa, $cantidad - $actual);
+                if ((int) $destino->id !== (int) $item->id) {
+                    $nuevas = $cantidad - $actual;
+
+                    return ['mensaje' => "Se agregaron {$nuevas} unidades nuevas pendientes; las ya preparadas o entregadas no cambian.",
+                        'evento' => "Se agregaron {$nuevas}x {$nombre} en :mesa"];
+                }
+
+                return ['mensaje' => 'Cantidad actualizada.', 'evento' => "{$nombre} cambiado a {$cantidad}x en :mesa"];
             }
-            $item->cantidad = $cantidad; // el observer descuenta o devuelve la diferencia
+            $item->cantidad = $cantidad; // el observer devuelve la diferencia
             if ($mesa->es_admin) {
                 $item->precio_unitario = 0;
             }

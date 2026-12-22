@@ -80,6 +80,11 @@
                                         </span>
                                     @endif
                                 </div>
+                                @php
+                                    $estadoPrep = \App\Support\Cocina\PedidosCocina::estadoDe($item);
+                                    $colorPrep = ['pendiente' => 'text-amber-400 bg-amber-400/10 border-amber-400/20', 'en preparacion' => 'text-cyan-400 bg-cyan-400/10 border-cyan-400/20', 'entregado' => 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'][$estadoPrep];
+                                @endphp
+                                <span class="mt-1 inline-flex px-2 py-0.5 rounded-full border text-[9px] font-black uppercase tracking-widest {{ $colorPrep }}" data-estado-preparacion="{{ $estadoPrep }}">{{ $estadoPrep }}</span>
                                 @if($item->petacoItems->isNotEmpty())
                                     <div class="mt-1.5 flex flex-wrap gap-1.5 items-center">
                                         <span class="text-[11px] font-bold text-slate-400">Incluye:</span>

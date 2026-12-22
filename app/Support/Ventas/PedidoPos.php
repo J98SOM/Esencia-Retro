@@ -11,6 +11,7 @@ use App\Models\Producto;
 use App\Models\ProductoXFactura;
 use App\Models\User;
 use App\Support\Catalogo\ValidacionProducto;
+use App\Support\Cocina\PedidosCocina;
 use App\Support\Consecutivos;
 use App\Support\Dinero;
 use App\Support\EstadoFactura;
@@ -155,8 +156,9 @@ final class PedidoPos
 
     /**
      * Agrega las líneas a la factura (bloqueada). Los productos normales se
-     * acumulan en su ítem existente; cada petaco es un ítem propio con sus
-     * bebidas. El inventario se descuenta en los observers dentro de la misma
+     * acumulan solo en un ítem PENDIENTE del mismo producto y precio (si el ítem ya
+     * está en preparación o entregado, las unidades nuevas forman un ítem nuevo
+     * pendiente); cada petaco es un ítem propio con sus bebidas. El inventario se descuenta en los observers dentro de la misma
      * transacción (si no alcanza, toda la operación se revierte).
      *
      * @return array<int, string> descripción de lo agregado ("2x Cerveza")
@@ -204,16 +206,14 @@ final class PedidoPos
                     PetacoProducto::create($componente + ['productosxfactura_id' => $item->id]);
                 }
             } else {
-                $existente = ProductoXFactura::where('factura_id', $factura->id)
-                    ->where('producto_id', $producto->id)
-                    ->lockForUpdate()
-                    ->first();
+                // Solo se acumula en un ítem PENDIENTE del mismo producto y con el mismo
+                // precio registrado: las unidades nuevas nunca se mezclan con unidades ya
+                // entregadas o en preparación (quedarían marcadas como preparadas) ni
+                // cambian el precio de lo ya registrado.
+                $existente = self::itemPendienteAcumulable($factura, $producto->id, $precio);
 
                 if ($existente) {
                     $existente->cantidad = bcadd((string) $existente->cantidad, (string) $cantidad, 2);
-                    if ($esAdmin) {
-                        $existente->precio_unitario = '0.00';
-                    }
                     $existente->save();
                 } else {
                     $item = ProductoXFactura::create([
@@ -233,6 +233,111 @@ final class PedidoPos
         self::recalcularTotal($factura, $mesa);
 
         return $agregados;
+    }
+
+    /**
+     * Ítem pendiente (sin preparar) del producto con el mismo precio registrado, ya
+     * bloqueado, en el que se pueden acumular unidades nuevas; null si no hay.
+     */
+    public static function itemPendienteAcumulable(Factura $factura, int $productoId, string $precio): ?ProductoXFactura
+    {
+        $candidatos = ProductoXFactura::where('factura_id', $factura->id)
+            ->where('producto_id', $productoId)
+            ->orderByDesc('id')
+            ->lockForUpdate()
+            ->get();
+        $centavos = Dinero::desdeBaseDeDatos($precio);
+
+        foreach ($candidatos as $item) {
+            if (Dinero::desdeBaseDeDatos($item->getRawOriginal('precio_unitario')) !== $centavos) {
+                continue;
+            }
+            if (PetacoProducto::where('productosxfactura_id', $item->id)->exists()) {
+                continue;
+            }
+            if (self::estadoPreparacion($item) === PedidosCocina::PENDIENTE) {
+                return $item;
+            }
+        }
+
+        return null;
+    }
+
+    /** Estado de preparación guardado de un ítem (sin registro: pendiente). */
+    public static function estadoPreparacion(ProductoXFactura $item): string
+    {
+        $guardado = EstatusXFactura::where('productosxfactura_id', $item->id)->orderByDesc('id')->value('estatus');
+
+        return PedidosCocina::normalizar($guardado) ?? PedidosCocina::PENDIENTE;
+    }
+
+    /**
+     * Aumento de cantidad desde la edición del pedido (ítem y factura bloqueados).
+     *
+     * - Ítem pendiente: se aumenta su cantidad (el observer descuenta la diferencia).
+     * - Ítem en preparación o entregado: el ítem NO cambia; las unidades nuevas se
+     *   registran como un ítem nuevo PENDIENTE con el mismo producto y el MISMO
+     *   precio unitario registrado de la línea editada (el total coincide con lo que
+     *   se veía en la línea). Un petaco nuevo copia las bebidas de la línea, que
+     *   deben seguir disponibles (no archivadas). El inventario se descuenta solo
+     *   por las unidades nuevas.
+     *
+     * @return ProductoXFactura el ítem que recibió las unidades
+     */
+    public static function aumentar(ProductoXFactura $item, Factura $factura, ?Mesa $mesa, int $unidades): ProductoXFactura
+    {
+        self::exigirTransaccion();
+        if ($unidades <= 0) {
+            return $item;
+        }
+        if ($item->producto_id) {
+            $producto = Producto::whereKey($item->producto_id)->sharedLock()->first();
+            if (! $producto) {
+                throw OperacionRechazada::conflicto('El producto ya no existe. Recarga la pantalla.');
+            }
+            self::exigirVendible($producto, true); // no se venden más unidades de un producto archivado
+        }
+        $precio = $mesa?->es_admin ? '0.00' : Dinero::aDecimal(Dinero::desdeBaseDeDatos($item->getRawOriginal('precio_unitario')));
+
+        if (self::estadoPreparacion($item) === PedidosCocina::PENDIENTE) {
+            $item->cantidad = bcadd(self::cantidad($item), (string) $unidades, 2);
+            if ($mesa?->es_admin) {
+                $item->precio_unitario = '0.00';
+            }
+            $item->save();
+
+            return $item;
+        }
+
+        $bebidas = PetacoProducto::where('productosxfactura_id', $item->id)->orderBy('id')->get(['producto_id', 'cantidad']);
+        if ($bebidas->isNotEmpty()) {
+            $vigentes = Producto::whereIn('id', $bebidas->pluck('producto_id')->unique()->sort()->values())->orderBy('id')->sharedLock()->get()->keyBy('id');
+            foreach ($bebidas as $bebida) {
+                $vigente = $vigentes[$bebida->producto_id] ?? null;
+                if (! $vigente || $vigente->estaArchivado()) {
+                    throw OperacionRechazada::conflicto('Una de las bebidas del petaco ya no está disponible: agrega un petaco nuevo con bebidas vigentes.');
+                }
+            }
+        }
+
+        $nuevo = ProductoXFactura::create([
+            'producto_id' => $item->producto_id,
+            'factura_id' => $factura->id,
+            'cantidad' => $unidades,
+            'precio_unitario' => $precio,
+            'descripcion' => $item->descripcion,
+        ]);
+        EstatusXFactura::create(['productosxfactura_id' => $nuevo->id, 'estatus' => PedidosCocina::PENDIENTE]);
+        foreach ($bebidas as $bebida) {
+            PetacoProducto::create(['productosxfactura_id' => $nuevo->id, 'producto_id' => $bebida->producto_id, 'cantidad' => (int) $bebida->cantidad]);
+        }
+
+        return $nuevo;
+    }
+
+    private static function cantidad(ProductoXFactura $item): string
+    {
+        return bcadd((string) $item->getRawOriginal('cantidad'), '0', 2);
     }
 
     /**
