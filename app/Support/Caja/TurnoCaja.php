@@ -41,7 +41,7 @@ final class TurnoCaja
     {
         $turno = AperturaCaja::where('estado', 'abierta')->sharedLock()->first();
         if (! $turno) {
-            throw OperacionRechazada::conflicto(self::MENSAJE_CERRADA, $redireccion);
+            throw OperacionRechazada::conflicto(self::MENSAJE_CERRADA, $redireccion)->conCodigo('caja_cerrada');
         }
 
         return $turno;

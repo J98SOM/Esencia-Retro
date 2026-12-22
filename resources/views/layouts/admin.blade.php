@@ -447,7 +447,7 @@
         });
 
         // Petaco Dynamic Beverages Handler (Modal-based)
-        const availableBeverages = @json($beverageProducts->map(fn($b) => ['id' => $b->id, 'nombre' => $b->nombre])->values());
+        const availableBeverages = {{ \Illuminate\Support\Js::from($beverageProducts->map(fn($b) => ['id' => $b->id, 'nombre' => $b->nombre])->values()) }};
         let currentConfigPetacoId = null;
         const petacoConfigState = {}; // { [productId]: [ { producto_id, cantidad } ] }
 

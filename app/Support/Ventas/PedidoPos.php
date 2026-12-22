@@ -253,6 +253,33 @@ final class PedidoPos
         return $total;
     }
 
+    /**
+     * Huella del contenido registrado del pedido: ítems (id, producto, cantidad,
+     * precio guardado) y bebidas de cada petaco. Cambia si se agrega, retira o
+     * modifica cualquier línea, aunque el total quede igual (p. ej. cambiar las
+     * bebidas de un petaco o un producto por otro del mismo precio). El cobro la
+     * compara con la que el cajero estaba viendo.
+     */
+    public static function huella(Factura $factura): string
+    {
+        $items = ProductoXFactura::where('factura_id', $factura->id)->orderBy('id')
+            ->get(['id', 'producto_id', 'cantidad', 'precio_unitario']);
+        $componentes = PetacoProducto::whereIn('productosxfactura_id', $items->pluck('id'))
+            ->orderBy('productosxfactura_id')->orderBy('id')
+            ->get(['productosxfactura_id', 'producto_id', 'cantidad'])
+            ->groupBy('productosxfactura_id');
+
+        $contenido = $items->map(fn (ProductoXFactura $item) => [
+            (int) $item->id,
+            $item->producto_id !== null ? (int) $item->producto_id : null,
+            (string) Dinero::desdeBaseDeDatos($item->getRawOriginal('cantidad')),
+            (string) Dinero::desdeBaseDeDatos($item->getRawOriginal('precio_unitario')),
+            ($componentes[$item->id] ?? collect())->map(fn ($c) => [(int) $c->producto_id, (int) $c->cantidad])->values()->all(),
+        ])->all();
+
+        return hash('sha256', json_encode([(int) $factura->id, $contenido]));
+    }
+
     public static function recalcularTotal(Factura $factura, ?Mesa $mesa): int
     {
         $total = self::totalCentavos($factura, $mesa);
@@ -278,7 +305,7 @@ final class PedidoPos
             $mensaje = "El producto {$producto->nombre} tiene un precio inválido (".$producto->getRawOriginal('precio')."). Corrígelo en el catálogo antes de venderlo.";
         }
         if ($mensaje !== null) {
-            throw $conflicto ? OperacionRechazada::conflicto($mensaje) : ValidationException::withMessages(['products' => $mensaje]);
+            throw $conflicto ? OperacionRechazada::conflicto($mensaje)->conCodigo('producto_no_disponible') : ValidationException::withMessages(['products' => $mensaje]);
         }
     }
 
@@ -305,6 +332,6 @@ final class PedidoPos
     /** Rechazo uniforme cuando el pedido cambió mientras el usuario lo veía. */
     public static function pedidoCambiado(string $detalle = ''): OperacionRechazada
     {
-        return OperacionRechazada::conflicto(trim('El pedido de la mesa cambió mientras realizabas la operación. Recarga la pantalla y verifica antes de continuar. '.$detalle));
+        return OperacionRechazada::conflicto(trim('El pedido de la mesa cambió mientras realizabas la operación. Recarga la pantalla y verifica antes de continuar. '.$detalle))->conCodigo('pedido_cambiado');
     }
 }

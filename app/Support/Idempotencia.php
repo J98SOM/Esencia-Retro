@@ -49,6 +49,39 @@ final class Idempotencia
     }
 
     /**
+     * Resultado ya confirmado para esta clave (o null si no existe todavía).
+     *
+     * Permite responder un reintento ANTES de validaciones que dependen del
+     * estado actual (producto archivado, precio o catálogo cambiados): la venta
+     * ya se registró con los datos de entonces y el reintento debe recibirla, no
+     * un rechazo que la haría parecer no registrada. Misma clave con otros
+     * datos: 422, igual que en ejecutar().
+     */
+    public static function previa(string $operacion, string $clave, array $datosHuella): ?array
+    {
+        $previo = DB::table('operaciones_idempotentes')
+            ->where('operacion', $operacion)->where('clave', $clave)
+            ->whereNotNull('respuesta')
+            ->first();
+        if (! $previo) {
+            return null;
+        }
+        if (! hash_equals($previo->huella, self::huella($operacion, $datosHuella))) {
+            throw new OperacionRechazada(
+                'La clave de idempotencia ya se utilizó para una operación diferente. Recarga e intenta de nuevo.',
+                422
+            );
+        }
+
+        return (array) json_decode((string) $previo->respuesta, true);
+    }
+
+    private static function huella(string $operacion, array $datosHuella): string
+    {
+        return hash('sha256', json_encode([auth()->id(), $operacion, $datosHuella]));
+    }
+
+    /**
      * Ejecuta la operación una sola vez por clave. $operacion devuelve el arreglo
      * de respuesta (puede incluir 'factura_id'). El resultado indica si fue un
      * reintento ('repetida' => true).
@@ -58,7 +91,7 @@ final class Idempotencia
     public static function ejecutar(string $operacion, string $clave, array $datosHuella, Closure $accion): array
     {
         $usuarioId = auth()->id();
-        $huella = hash('sha256', json_encode([$usuarioId, $operacion, $datosHuella]));
+        $huella = self::huella($operacion, $datosHuella);
 
         return DB::transaction(function () use ($operacion, $clave, $usuarioId, $huella, $accion) {
             try {

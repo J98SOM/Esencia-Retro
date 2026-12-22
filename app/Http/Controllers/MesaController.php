@@ -51,12 +51,4 @@ class MesaController extends Controller
 
         return redirect()->route('mesas.index')->with('success', \App\Support\Catalogo\Catalogo::mensaje($resultado, 'mesa', true));
     }
-
-    public function cards(): View
-    {
-        // Eager-load the single latest factura per mesa and its productos to show status and preload selections
-        $mesas = Mesa::with('latestFactura.productos')->orderBy('nombre')->get();
-
-        return view('mesas.cards', compact('mesas'));
-    }
 }

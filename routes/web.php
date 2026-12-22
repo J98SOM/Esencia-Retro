@@ -584,6 +584,9 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             // cajero ve; la clave hace idempotente el envío (doble clic/reenvío).
             'totalEsperado' => Dinero::aDecimal($totalCentavos),
             'claveCobro' => (string) Str::uuid(),
+            // Turno y contenido exacto del pedido que el cajero está viendo
+            'turnoId' => TurnoCaja::actual()?->id,
+            'huellaPedido' => PedidoPos::huella($factura),
         ]);
     })->middleware('permiso:cobros.realizar')->name('checkout');
 
@@ -611,6 +614,8 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'factura_id' => 'required|integer',
             'idempotency_key' => ['required', 'string', 'regex:'.Idempotencia::PATRON],
             'total_esperado' => 'nullable|string|max:20',
+            'turno_id' => 'nullable|integer|min:1',
+            'huella_pedido' => ['nullable', 'string', 'regex:/^[a-f0-9]{64}$/'],
             'monto_efectivo' => 'nullable',
             'monto_tarjeta' => 'nullable',
             'monto_qr' => 'nullable',
@@ -620,13 +625,19 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             ? Dinero::aCentavos($datos['total_esperado'], 'total esperado') : null;
         $facturaId = (int) $datos['factura_id'];
         $cajero = $request->user();
+        $turnoEsperado = isset($datos['turno_id']) ? (int) $datos['turno_id'] : null;
+        $huellaPedido = $datos['huella_pedido'] ?? null;
 
         $resultado = Idempotencia::ejecutar(
             'cobro_mesa',
             $datos['idempotency_key'],
-            [(int) $mesa->id, $facturaId, $pagos, $totalEsperado],
-            function () use ($mesa, $facturaId, $pagos, $totalEsperado, $cajero, $urlCobro) {
+            [(int) $mesa->id, $facturaId, $pagos, $totalEsperado, $turnoEsperado, $huellaPedido],
+            function () use ($mesa, $facturaId, $pagos, $totalEsperado, $cajero, $urlCobro, $turnoEsperado, $huellaPedido) {
                 $turno = TurnoCaja::paraOperar(route('admin.mesas'));
+                // Un formulario abierto en un turno anterior no cobra en el turno actual sin revisión
+                if ($turnoEsperado !== null && (int) $turno->id !== $turnoEsperado) {
+                    throw OperacionRechazada::conflicto('El turno de caja cambió desde que abriste el cobro (turno #'.$turnoEsperado.'; ahora está abierto el turno #'.$turno->id.'). No se registró el cobro: revisa el pedido y cóbralo de nuevo.', $urlCobro)->conCodigo('turno_cambiado');
+                }
                 $mesaBloqueada = Mesa::whereKey($mesa->id)->lockForUpdate()->firstOrFail();
                 $factura = Factura::whereKey($facturaId)->lockForUpdate()->first();
 
@@ -641,7 +652,11 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
                     throw PedidoPos::pedidoCambiado();
                 }
                 if ($totalEsperado !== null && $totalEsperado !== PedidoPos::totalCentavos($factura, $mesaBloqueada)) {
-                    throw OperacionRechazada::conflicto('El total del pedido cambió desde que abriste el cobro. Revisa el nuevo total antes de cobrar.', $urlCobro);
+                    throw OperacionRechazada::conflicto('El total del pedido cambió desde que abriste el cobro. Revisa el nuevo total antes de cobrar.', $urlCobro)->conCodigo('pedido_cambiado');
+                }
+                // Mismo total pero distinto contenido (p. ej. otras bebidas en un petaco)
+                if ($huellaPedido !== null && ! hash_equals(PedidoPos::huella($factura), $huellaPedido)) {
+                    throw OperacionRechazada::conflicto('Los productos del pedido cambiaron desde que abriste el cobro. Revisa el pedido actualizado antes de cobrar; no se registró el cobro.', $urlCobro)->conCodigo('pedido_cambiado');
                 }
 
                 $cobro = CobroPos::cobrar($factura, $mesaBloqueada, $turno, $cajero, $pagos, 'pagado');
@@ -671,7 +686,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     })->middleware('permiso:cobros.realizar')->name('checkout.pay');
 
     Route::get('/factura/{id}/pos-receipt', function ($id) {
-        $factura = Factura::with(['productos.producto', 'metodosPago', 'mesa'])->findOrFail($id);
+        $factura = Factura::with(['productos.producto', 'productos.petacoItems.producto', 'metodosPago', 'mesa'])->findOrFail($id);
 
         // Sin permiso de alquileres solo se ven recibos POS dentro del alcance del
         // usuario (sin mesas administrativas; cocina: solo el turno de caja abierto)
@@ -1013,6 +1028,9 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     Route::get('/caja', [CajaController::class, 'index'])->middleware('permiso:caja.operar')->name('caja');
     Route::post('/caja/apertura', [CajaController::class, 'apertura'])->middleware('permiso:caja.abrir_cerrar')->name('caja.apertura');
     Route::post('/caja/cierre', [CajaController::class, 'cierre'])->middleware('permiso:caja.abrir_cerrar')->name('caja.cierre');
+    // Venta directa / cobro desde la pantalla de Caja POS: sesión + CSRF del navegador
+    // (misma lógica que POST /api/caja: precios del servidor, turno, idempotencia).
+    Route::post('/caja/ventas', [CajaController::class, 'store'])->middleware('permiso:caja.operar')->name('caja.ventas');
 });
 
 // Redirect to dashboard (compatibility)
@@ -1020,54 +1038,7 @@ Route::middleware('auth')->get('/dashboard', function () {
     return redirect()->route('admin.dashboard');
 })->name('dashboard');
 
-// Session preload endpoint for Caja from Mesas
-Route::middleware('auth')->post('/alquiler/caja/preload', function (Request $request) {
-    $datos = $request->validate([
-        'mesa_id' => 'nullable|integer|exists:mesas,id',
-        'products' => 'nullable|array|max:200',
-        'products.*.id' => 'required|integer',
-        'products.*.qty' => 'required|numeric|min:0.01|max:1000',
-    ]);
-    $products = $datos['products'] ?? [];
-    $mesaId = $datos['mesa_id'] ?? null;
-
-    // La mesa solicitada debe ser accesible para el usuario (mesas administrativas:
-    // solo administración y con la contraseña verificada en la sesión).
-    if ($mesaId && ($denegado = AccesoMesas::verificar($request, Mesa::findOrFail($mesaId)))) {
-        return $denegado;
-    }
-
-    // Solo se asocia una factura POS pendiente de esa mesa (nunca alquileres ni pagadas)
-    $factura = $mesaId
-        ? AccesoFacturas::pedidosDeCocina()->where('tipo', 'pos')->where('mesa_id', $mesaId)->orderByDesc('id')->first()
-        : null;
-
-    $items = [];
-    if (is_array($products)) {
-        foreach ($products as $it) {
-            $p = \App\Models\Producto::activos()->find($it['id']);
-            if ($p) {
-                $items[] = [
-                    'producto_id' => $p->id,
-                    'desc' => $p->nombre,
-                    'cant' => $it['qty'],
-                    'precio' => $p->precio,
-                    'precio_unitario' => $p->precio,
-                ];
-            }
-        }
-    }
-
-    $preload = [
-        'mesa_id' => $mesaId,
-        'factura_id' => $factura ? $factura->id : null,
-        'items' => $items,
-    ];
-
-    $request->session()->put('caja_preload', $preload);
-
-    return response()->json([
-        'success' => true,
-        'redirect' => route('admin.caja')
-    ]);
-})->middleware('permiso:caja.operar')->name('alquiler.caja.preload');
+// Precarga de una venta directa en Caja POS desde otra pantalla (por pestaña,
+// sin precios; ver CajaController::precargar). URL y nombre conservados.
+Route::middleware('auth')->post('/alquiler/caja/preload', [CajaController::class, 'precargar'])
+    ->middleware('permiso:caja.operar')->name('alquiler.caja.preload');

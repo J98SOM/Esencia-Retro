@@ -149,8 +149,13 @@ class AccesosSecundariosTest extends TestCase
         $this->preload(['mesa_id' => $mesa->id])->assertForbidden();
 
         $this->postJson("/admin/mesas/{$mesa->id}/verify-password", ['password' => 'clave-mesa-admin'])->assertOk();
-        $this->preload(['mesa_id' => $mesa->id])->assertOk();
-        $this->assertSame($factura->id, session('caja_preload.factura_id'));
+        // Etapa 05.2: con un pedido pendiente no se precarga otra venta; se indica
+        // cobrar ESE pedido (factura explícita) desde su pantalla de cobro.
+        $this->preload(['mesa_id' => $mesa->id])->assertStatus(409)
+            ->assertJsonPath('codigo', 'mesa_con_pedido')
+            ->assertJsonPath('cobro_url', route('admin.checkout', ['id' => $mesa->id]));
+        $this->assertSame([], session(\App\Http\Controllers\CajaController::SESION_PRECARGAS, []));
+        $this->assertSame('pendiente', $factura->fresh()->estatus);
     }
 
     public function test_preload_solo_asocia_facturas_pos_pendientes(): void
@@ -161,13 +166,18 @@ class AccesosSecundariosTest extends TestCase
         $evento->forceFill(['mesa_id' => $mesa->id])->save();
 
         $this->actingAs($this->cocina());
+        // Sin pedido POS pendiente (la pagada y el alquiler no cuentan): venta directa para la mesa
         $this->preload(['mesa_id' => $mesa->id])->assertOk();
-        $this->assertNull(session('caja_preload.factura_id'));
+        $precargas = session(\App\Http\Controllers\CajaController::SESION_PRECARGAS);
+        $this->assertCount(1, $precargas);
+        $this->assertArrayNotHasKey('factura_id', array_values($precargas)[0]);
 
+        // Con un pedido POS pendiente: nunca se asocia en sesión; se cobra con su factura explícita
         $pendiente = $this->facturaPos($mesa);
-        $this->preload(['mesa_id' => $mesa->id])->assertOk();
-        $this->assertSame($pendiente->id, session('caja_preload.factura_id'));
-        $this->assertNotContains(session('caja_preload.factura_id'), [$pagada->id, $evento->id]);
+        $this->preload(['mesa_id' => $mesa->id])->assertStatus(409)->assertJsonPath('cobro_url', route('admin.checkout', ['id' => $mesa->id]));
+        $this->assertCount(1, session(\App\Http\Controllers\CajaController::SESION_PRECARGAS));
+        $this->assertSame('pendiente', $pendiente->fresh()->estatus);
+        $this->assertNull(session('caja_preload'));
     }
 
     public function test_preload_valida_la_entrada(): void

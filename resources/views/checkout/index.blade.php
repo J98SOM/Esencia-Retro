@@ -5,6 +5,8 @@
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
     <title>Checkout - Esencia Retro</title>
     <link rel="icon" type="image/png" href="{{ asset('img/icon.png') }}">
+    {{-- Recibos POS: ancho de rollo preferido (58/80 mm) y apertura segura de la ventana --}}
+    @vite('resources/js/pos-printer.js')
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet"/>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
@@ -252,6 +254,8 @@
                         <input type="hidden" name="factura_id" value="{{ $factura->id }}">
                         <input type="hidden" name="total_esperado" value="{{ $totalEsperado }}">
                         <input type="hidden" name="idempotency_key" value="{{ $claveCobro }}">
+                        <input type="hidden" name="turno_id" value="{{ $turnoId }}">
+                        <input type="hidden" name="huella_pedido" value="{{ $huellaPedido }}">
                         <input type="hidden" name="monto_efectivo" id="hidden-efectivo" value="0">
                         <input type="hidden" name="monto_tarjeta" id="hidden-tarjeta" value="0">
                         <input type="hidden" name="monto_qr" id="hidden-qr" value="0">
@@ -402,7 +406,9 @@
             }
 
             function abrirRecibo(facturaId, ventanaPrevia) {
-                const url = urlRecibo.replace('__FACTURA__', encodeURIComponent(facturaId));
+                const url = window.PosPrinter
+                    ? window.PosPrinter.urlRecibo(urlRecibo, facturaId)
+                    : urlRecibo.replace('__FACTURA__', encodeURIComponent(facturaId));
                 try {
                     if (ventanaPrevia && !ventanaPrevia.closed) {
                         ventanaPrevia.location.href = url;
@@ -434,6 +440,40 @@
                     }
                 };
                 panelResultado.classList.remove('hidden');
+            }
+
+            /*
+             * Cobro con resultado desconocido (sin respuesta del servidor): se guarda en
+             * esta pestaña con su clave y montos. Mientras no se conozca el resultado,
+             * los montos quedan bloqueados y el reintento (incluso tras recargar) usa la
+             * MISMA clave y los MISMOS datos: si ya se había registrado, no se duplica.
+             */
+            const campoClave = checkoutForm ? checkoutForm.querySelector('input[name="idempotency_key"]') : null;
+            const campoFactura = checkoutForm ? checkoutForm.querySelector('input[name="factura_id"]') : null;
+            const llavePendiente = 'esencia.cobroMesaPendiente.' + (campoFactura ? campoFactura.value : '');
+            function leerPendiente() {
+                try { return JSON.parse(sessionStorage.getItem(llavePendiente) || 'null'); } catch (err) { return null; }
+            }
+            function guardarPendiente(pendiente) {
+                try { sessionStorage.setItem(llavePendiente, JSON.stringify(pendiente)); } catch (err) {}
+            }
+            function olvidarPendiente() {
+                try { sessionStorage.removeItem(llavePendiente); } catch (err) {}
+                [inputEfectivo, inputTarjeta, inputQr].forEach(i => { i.readOnly = false; });
+            }
+            function bloquearMontos() {
+                [inputEfectivo, inputTarjeta, inputQr].forEach(i => { i.readOnly = true; });
+            }
+            const pendienteGuardado = leerPendiente();
+            if (checkoutForm && pendienteGuardado && pendienteGuardado.clave) {
+                campoClave.value = pendienteGuardado.clave;
+                const fmt = (v) => v ? new Intl.NumberFormat('es-CO').format(v) : '';
+                inputEfectivo.value = fmt(pendienteGuardado.efectivo);
+                inputTarjeta.value = fmt(pendienteGuardado.tarjeta);
+                inputQr.value = fmt(pendienteGuardado.qr);
+                updateChange();
+                bloquearMontos();
+                mostrarAviso('Hay un cobro de este pedido cuyo resultado no se pudo confirmar. Pulsa "Finalizar pago" para verificarlo con los mismos montos: si ya se registró, no se cobrará dos veces.');
             }
 
             if (checkoutForm) {
@@ -483,6 +523,8 @@
                         if (botonPagar) botonPagar.disabled = false;
                     };
 
+                    guardarPendiente({ clave: campoClave.value, efectivo: valEfectivo, tarjeta: valTarjeta, qr: valQr });
+                    bloquearMontos();
                     showLoader('Procesando pago...');
                     let respuesta = null;
                     let datos = {};
@@ -498,10 +540,18 @@
                         hideLoader();
                         cerrarVentana();
                         reactivar();
-                        mostrarAviso('No se pudo confirmar el cobro por un problema de conexión. Vuelve a pulsar "Finalizar pago" sin cambiar los montos: si ya se había registrado, no se cobrará dos veces.');
+                        mostrarAviso('No se pudo confirmar el cobro por un problema de conexión. Los montos quedan bloqueados: vuelve a pulsar "Finalizar pago" para verificarlo. Si ya se había registrado, no se cobrará dos veces.');
                         return;
                     }
                     hideLoader();
+                    if (respuesta.status >= 500) {
+                        // Resultado desconocido: se conserva la misma clave y los mismos montos
+                        cerrarVentana();
+                        reactivar();
+                        mostrarAviso('El servidor no confirmó el cobro (error ' + respuesta.status + '). Vuelve a pulsar "Finalizar pago" para verificarlo con los mismos montos.');
+                        return;
+                    }
+                    olvidarPendiente();
 
                     if (respuesta.ok && datos && datos.success && datos.factura_id) {
                         const abierto = quiereImprimir ? abrirRecibo(datos.factura_id, ventanaRecibo) : false;

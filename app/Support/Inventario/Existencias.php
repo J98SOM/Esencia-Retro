@@ -68,11 +68,11 @@ final class Existencias
 
             if ($aplicado === 0) {
                 $disponible = (int) DB::table('inventarios')->where('id', $insumo->id)->value('stock_inicial');
-                throw new OperacionRechazada(
+                throw (new OperacionRechazada(
                     "Inventario insuficiente de {$insumo->nombre}: disponible {$disponible}, se requieren {$unidades}"
                     .($insumo->unidad_medida ? " {$insumo->unidad_medida}" : '').'. No se registró ningún cambio.',
                     409
-                );
+                ))->conCodigo('inventario_insuficiente');
             }
 
             self::registrar($insumo->id, $productoId, -$unidades, 'venta', $referencia, $motivo, (int) $insumo->descuento_inventario, $cantidad);

@@ -45,12 +45,25 @@
         /* Autocomplete dropdown */
         .caja-dd { position: absolute; background: #0b1220; border: 1px solid rgba(255,255,255,0.06); color: #fff; z-index: 1200; max-height: 220px; overflow-y: auto; border-radius: .375rem; box-shadow: 0 6px 18px rgba(0,0,0,0.6); }
         .caja-dd .item { padding: .45rem .6rem; cursor: pointer; border-bottom: 1px solid rgba(255,255,255,0.02); }
-        .caja-dd .item:hover { background: rgba(255,255,255,0.02); }
-        /* Table scroll area: limit height and scroll only the table body */
         .caja-table-wrap { max-height: calc(100vh - 360px); overflow-y: auto; }
         .caja-table thead th { position: sticky; top: 0; z-index: 5; }
+        /* Venta directa */
+        .caja-btn { color:#fff; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.10); padding: .35rem .6rem; border-radius: .5rem; font-weight: 700; line-height: 1; }
+        .caja-btn:hover { background: rgba(255,255,255,0.08); }
+        .caja-btn:disabled { opacity: .5; cursor: not-allowed; }
+        .caja-resultados { position:absolute; left:0; right:0; top:100%; margin-top:.25rem; background:#0b1220; border:1px solid rgba(255,255,255,0.10); border-radius:.75rem; max-height: 320px; overflow-y:auto; z-index: 40; box-shadow: 0 12px 30px rgba(0,0,0,.6); }
+        .caja-resultados .caja-resultado + .caja-resultado { border-top: 1px solid rgba(255,255,255,0.04); }
+        #caja-aviso[data-tipo="info"] { background: rgba(56,189,248,.08); border-color: rgba(56,189,248,.3); color: #bae6fd; }
+        .caja-pago input { width: 100%; text-align: right; font-weight: 800; font-size: 1.05rem; }
+        table.caja-table .caja-componentes td { background: rgba(251,191,36,0.03); }
+        table.caja-table select option { color: #000; }
+        @media (max-width: 640px) {
+            table.caja-table td, table.caja-table th { padding: .35rem; font-size: .8rem; }
+            .caja-table-wrap { max-height: none; }
+        }
     </style>
 @endpush
+
 
 @section('content')
 <div class="p-6 lg:p-8 flex-1">
@@ -106,29 +119,41 @@
             @endcan
         </div>
     @else
-        <!-- VISTA DE CAJA POS (Con caja activa) -->
+        <!-- CAJA POS (con caja abierta): venta directa, cobro de pedidos de mesa y, para administración, arqueo -->
         <header class="mb-6 no-print flex flex-col md:flex-row md:items-center md:justify-between gap-4">
             <div>
-                <h2 class="text-2xl font-extrabold text-white">Caja - Registrar Productos</h2>
+                <h2 class="text-2xl font-extrabold text-white">Caja POS</h2>
                 <div class="flex items-center gap-2 mt-2">
                     <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                     <p class="text-xs text-slate-400">
-                        Turno asignado a: <strong class="text-white">{{ $activeCaja->trabajador }}</strong> | 
+                        Turno #{{ $activeCaja->id }} asignado a: <strong class="text-white">{{ $activeCaja->trabajador }}</strong> |
                         @can('ventas.consultar')
-                        Monto inicial: <strong class="text-primary">${{ number_format($activeCaja->monto_inicial, 2) }}</strong> | 
+                        Monto inicial: <strong class="text-primary">${{ number_format($activeCaja->monto_inicial, 2) }}</strong> |
                         @endcan
                         Apertura: <span class="text-slate-300">{{ $activeCaja->fecha_apertura->format('d/m/Y H:i') }}</span>
                     </p>
                 </div>
             </div>
-            <div>
+            <nav class="flex flex-wrap gap-2" aria-label="Acciones de caja">
+                <a href="#venta-directa" data-enfocar-busqueda class="px-4 py-2.5 rounded-xl bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-on-primary transition-all flex items-center gap-2 text-sm font-bold">
+                    <span class="material-symbols-outlined text-sm">add_shopping_cart</span> Nueva venta
+                </a>
+                <a href="#por-cobrar" class="px-4 py-2.5 rounded-xl bg-surface-container-highest border border-white/10 text-white hover:bg-white/10 transition-all flex items-center gap-2 text-sm font-bold">
+                    <span class="material-symbols-outlined text-sm">table_restaurant</span> Cobrar mesas
+                    <span class="px-2 py-0.5 rounded-full bg-white/10 text-xs">{{ $pedidosPorCobrar->count() }}</span>
+                </a>
+                @can('ventas.consultar')
+                <a href="#arqueo" class="px-4 py-2.5 rounded-xl bg-surface-container-highest border border-white/10 text-white hover:bg-white/10 transition-all flex items-center gap-2 text-sm font-bold">
+                    <span class="material-symbols-outlined text-sm">summarize</span> Arqueo
+                </a>
+                @endcan
                 @can('caja.abrir_cerrar')
                 <button onclick="openModal('modal-cierre-caja')" class="px-4 py-2.5 rounded-xl bg-error/10 border border-error/20 text-error hover:bg-error hover:text-white transition-all flex items-center gap-2 text-sm font-bold shadow-lg shadow-error/5">
                     <span class="material-symbols-outlined text-sm">lock</span>
                     Cerrar Turno / Caja
                 </button>
                 @endcan
-            </div>
+            </nav>
         </header>
 
         @if(session('success'))
@@ -137,98 +162,158 @@
                 {{ session('success') }}
             </div>
         @endif
+        @if(session('error'))
+            <div class="mb-5 p-4 rounded-xl bg-error/10 border border-error/20 text-error text-sm font-semibold flex items-center gap-2">
+                <span class="material-symbols-outlined text-base">error</span>
+                {{ session('error') }}
+            </div>
+        @endif
 
-        @if($cajaPreload)
-            <!-- VISTA DE REGISTRO DE VENTA (POS) - Sólo visible al facturar una mesa/orden -->
-            <div class="bg-surface-container-low border border-white/5 rounded-2xl overflow-hidden shadow-2xl p-6 mb-8">
-                <div class="caja-top mb-6">
-                    <div class="caja-logo">
-                        <img src="{{ asset('img/logo.png') }}" alt="logo" class="w-20 h-20 object-contain">
-                        <div>
-                            <h3 class="text-white font-black">Esencia Retro - Caja</h3>
-                            <p class="text-on-surface-variant text-sm">Registra productos y pagos</p>
-                            <div class="text-on-surface-variant text-xs mt-2">
-                                <div>NIT: 1,007,450,540</div>
-                                <div>Tel: 3162218491 - 3209180085</div>
-                                <div>Ciudad: Bogotá</div>
-                                <div>Correo: esenciaretro10@gmail.com</div>
-                            </div>
-                            <div class="mt-3">
-                                <label class="text-on-surface-variant text-xs">No. Orden</label>
-                                <input id="caja-factura-no" type="text" readonly data-auto-generated="1" class="mt-1 px-2 py-1 rounded bg-surface-container-highest text-white text-sm" value="{{ ($nextInvoiceNo ?? '') ?: '0001' }}">
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="caja-summary">
-                        <div class="summary-box">
-                            <div class="text-on-surface-variant text-xs">Total</div>
-                            <div id="caja-total" class="text-white text-2xl font-black">$0</div>
-                        </div>
-                        <div class="summary-box">
-                            <div class="text-on-surface-variant text-xs">Total recibido</div>
-                            <div id="caja-recibido" class="text-white text-2xl font-black">$0</div>
-                        </div>
-                        <div class="summary-box">
-                            <div class="text-on-surface-variant text-xs">Vueltas</div>
-                            <div id="caja-vueltas" class="text-white text-xl font-bold">$0</div>
-                        </div>
-                    </div>
-
-                    <div class="payments">
-                        <div class="payments-legend">Ingrese montos por método</div>
-                        <div class="grid grid-cols-1 gap-2">
-                            <div class="flex items-center gap-2">
-                                <label class="text-on-surface-variant text-sm w-24">Efectivo</label>
-                                <input id="p-efectivo" type="number" min="0" step="0.01" class="px-3 py-2 rounded-lg bg-surface-container-highest text-white" placeholder="0">
-                            </div>
-                            <div class="flex items-center gap-2">
-                                <label class="text-on-surface-variant text-sm w-24">Tarjeta</label>
-                                <input id="p-tarjeta" type="number" min="0" step="0.01" class="px-3 py-2 rounded-lg bg-surface-container-highest text-white" placeholder="0">
-                            </div>
-                            <div class="flex items-center gap-2">
-                                <label class="text-on-surface-variant text-sm w-24">QR</label>
-                                <input id="p-qr" type="number" min="0" step="0.01" class="px-3 py-2 rounded-lg bg-surface-container-highest text-white" placeholder="0">
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="mb-4 flex items-center justify-between">
+        <!-- VENTA DIRECTA (sin pedido de mesa) -->
+        <section id="venta-directa" class="bg-surface-container-low border border-white/5 rounded-2xl shadow-2xl p-4 sm:p-6 mb-8 scroll-mt-24" aria-labelledby="titulo-venta">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                <div class="flex items-center gap-3">
+                    <img src="{{ asset('img/logo.png') }}" alt="Esencia Retro" class="w-12 h-12 object-contain">
                     <div>
-                        <button id="add-row" class="px-4 py-2 rounded-lg bg-primary/10 border border-primary/20 text-primary">Agregar fila</button>
-                        <button id="btn-guardar-caja" class="ml-3 px-4 py-2 rounded-lg bg-surface-container-highest border border-white/10 text-white">Guardar</button>
-                        <button id="btn-imprimir-ticket" class="ml-3 px-4 py-2 rounded-lg bg-primary/10 border border-primary/20 text-primary">Imprimir Ticket</button>
+                        <h3 id="titulo-venta" class="text-white font-black text-lg">Nueva venta</h3>
+                        <p class="text-on-surface-variant text-xs">Venta directa sin abrir pedido en una mesa. Precios autorizados del catálogo; el servidor los confirma al cobrar.</p>
+                    </div>
+                </div>
+                <div id="caja-ultima" class="hidden flex items-center gap-2 text-xs text-slate-300">
+                    <span id="caja-ultima-texto"></span>
+                    <button type="button" id="btn-reimprimir-ultima" class="caja-btn text-xs">Reimprimir</button>
+                </div>
+            </div>
+
+            <div id="caja-pendiente" class="hidden mb-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-sm font-semibold" role="alert" aria-live="assertive">
+                <p id="caja-pendiente-texto"></p>
+                <button type="button" id="btn-verificar-pendiente" class="mt-3 px-4 py-2 rounded-lg bg-amber-500 text-black font-black text-sm">Verificar venta</button>
+            </div>
+
+            <div id="caja-aviso" class="hidden mb-4 p-4 rounded-xl bg-error/10 border border-error/30 text-red-300 text-sm font-semibold" role="alert" aria-live="assertive"></div>
+
+            <!-- Resultado confirmado por el servidor -->
+            <div id="caja-resultado" class="hidden p-6 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-100 space-y-4" role="status" aria-live="polite">
+                <h4 class="text-lg font-black text-emerald-300" data-campo="titulo">Venta registrada</h4>
+                <dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+                    <div><dt class="text-xs text-emerald-200/70">Orden</dt><dd class="font-black text-white text-lg" data-campo="orden"></dd></div>
+                    <div><dt class="text-xs text-emerald-200/70">Total</dt><dd class="font-black text-white text-lg" data-campo="total"></dd></div>
+                    <div><dt class="text-xs text-emerald-200/70">Recibido</dt><dd class="font-black text-white text-lg" data-campo="recibido"></dd></div>
+                    <div><dt class="text-xs text-emerald-200/70">Cambio a entregar</dt><dd class="font-black text-white text-lg" data-campo="cambio"></dd></div>
+                </dl>
+                <p class="text-xs text-emerald-200/80" data-campo="nota"></p>
+                <div class="flex flex-wrap gap-2">
+                    <button type="button" id="btn-imprimir" class="px-4 py-2.5 rounded-xl bg-primary text-on-primary font-black text-sm flex items-center gap-2"><span class="material-symbols-outlined text-sm">print</span> Imprimir recibo</button>
+                    <button type="button" id="btn-consultar" class="px-4 py-2.5 rounded-xl bg-surface-container-highest border border-white/10 text-white font-bold text-sm flex items-center gap-2"><span class="material-symbols-outlined text-sm">receipt_long</span> Consultar recibo</button>
+                    <button type="button" id="btn-nueva-venta" class="px-4 py-2.5 rounded-xl bg-emerald-500 text-black font-black text-sm flex items-center gap-2"><span class="material-symbols-outlined text-sm">add</span> Iniciar otra venta</button>
+                </div>
+            </div>
+
+            <div id="caja-formulario" class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <div class="lg:col-span-2 space-y-3">
+                    <div id="caja-mesa" class="hidden flex items-center gap-2 text-sm text-white bg-white/5 border border-white/10 rounded-xl px-3 py-2">
+                        <span class="material-symbols-outlined text-sm text-primary">table_restaurant</span>
+                        Venta para la mesa <strong id="caja-mesa-nombre"></strong>
+                        <button type="button" id="btn-quitar-mesa" class="caja-btn text-xs ml-auto">Vender sin mesa</button>
+                    </div>
+                    <div class="relative">
+                        <label for="caja-buscar" class="sr-only">Buscar productos</label>
+                        <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">search</span>
+                        <input id="caja-buscar" type="search" autocomplete="off" placeholder="Buscar productos por nombre o código y presionar Enter…"
+                               class="w-full bg-surface-container-highest border border-white/10 rounded-xl pl-10 pr-4 py-3 text-white focus:outline-none focus:border-primary text-sm">
+                        <div id="caja-resultados" class="caja-resultados hidden" role="listbox" aria-label="Productos encontrados"></div>
+                    </div>
+                    <div class="overflow-x-auto caja-table-wrap">
+                        <table class="w-full text-sm caja-table">
+                            <thead>
+                                <tr>
+                                    <th>Producto</th>
+                                    <th>Cantidad</th>
+                                    <th class="text-right">Precio</th>
+                                    <th class="text-right">Subtotal</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody id="caja-body"></tbody>
+                        </table>
+                        <p id="caja-vacio" class="p-6 text-center text-slate-500 italic text-sm">Busca un producto para agregarlo a la venta.</p>
                     </div>
                 </div>
 
-                <div class="overflow-x-auto caja-table-wrap">
+                <aside class="space-y-3" aria-label="Pago">
+                    <div class="grid grid-cols-2 gap-2">
+                        <div class="summary-box col-span-2"><div class="text-on-surface-variant text-xs">Total de la venta</div><div id="caja-total" class="text-white text-3xl font-black">$0</div></div>
+                        <div class="summary-box"><div class="text-on-surface-variant text-xs">Total recibido</div><div id="caja-recibido" class="text-white text-lg font-black">$0</div></div>
+                        <div class="summary-box" data-resumen><div class="text-on-surface-variant text-xs">Falta</div><div id="caja-falta" class="text-lg font-black">$0</div></div>
+                        <div class="summary-box"><div class="text-on-surface-variant text-xs">Cambio a entregar</div><div id="caja-cambio" class="text-primary text-lg font-black">$0</div></div>
+                        <div class="summary-box"><div class="text-on-surface-variant text-xs">Efectivo neto</div><div id="caja-neto" class="text-white text-lg font-black">$0</div></div>
+                    </div>
+
+                    <div class="space-y-2 caja-pago">
+                        <div class="payments-legend">Métodos de pago (pago mixto permitido)</div>
+                        @foreach(['efectivo' => 'Efectivo recibido', 'tarjeta' => 'Tarjeta', 'qr' => 'QR / Transferencia'] as $metodo => $etiqueta)
+                            <div class="flex items-center gap-2">
+                                <label for="p-{{ $metodo }}" class="text-on-surface-variant text-sm w-36 shrink-0">{{ $etiqueta }}</label>
+                                <input id="p-{{ $metodo }}" type="text" inputmode="decimal" autocomplete="off" placeholder="0" class="px-3 py-2 rounded-lg bg-surface-container-highest border border-white/10 text-white focus:outline-none focus:border-primary">
+                                <button type="button" data-exacto="{{ $metodo }}" class="caja-btn text-xs whitespace-nowrap" title="Pago exacto por {{ strtolower($etiqueta) }}">Exacto</button>
+                            </div>
+                        @endforeach
+                        <p class="text-[11px] text-slate-500">El cambio solo se entrega en efectivo: tarjeta y QR no pueden superar el total.</p>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                        <label class="flex items-center gap-2"><input type="checkbox" id="chk-abrir-recibo" checked> Abrir recibo al confirmar</label>
+                        <label class="flex items-center gap-2">Rollo
+                            <select id="sel-ancho" class="bg-surface-container-highest border border-white/10 rounded-lg px-2 py-1 text-white">
+                                <option value="58">58 mm</option>
+                                <option value="80">80 mm</option>
+                            </select>
+                        </label>
+                    </div>
+
+                    <button type="button" id="btn-cobrar" class="w-full py-4 rounded-xl bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-black shadow-lg shadow-primary/10 hover:scale-[0.99] transition-all flex items-center justify-center gap-2 text-sm uppercase tracking-wider">
+                        <span class="material-symbols-outlined text-lg">payments</span> Cobrar
+                    </button>
+                    <button type="button" id="btn-vaciar" class="w-full py-2.5 rounded-xl border border-white/10 text-slate-300 hover:bg-white/5 text-xs font-bold">Vaciar venta</button>
+                </aside>
+            </div>
+        </section>
+
+        <!-- COBRO DE PEDIDOS EXISTENTES DE MESAS (se cobran con su factura y sus precios registrados) -->
+        <section id="por-cobrar" class="bg-surface-container-low border border-white/5 rounded-2xl p-6 shadow-2xl mb-8 scroll-mt-24">
+            <h3 class="text-xl font-black text-white flex items-center gap-2">
+                <span class="material-symbols-outlined text-primary">table_restaurant</span> Pedidos de mesas por cobrar
+            </h3>
+            <p class="text-xs text-slate-400 mt-1 mb-4">Cada cobro identifica su factura y usa los productos y precios registrados en el pedido (no se vuelve a descontar inventario).</p>
+            @if($pedidosPorCobrar->isEmpty())
+                <p class="text-sm text-slate-500 italic">No hay pedidos de mesa pendientes de cobro.</p>
+            @else
+                <div class="overflow-x-auto">
                     <table class="w-full text-sm caja-table">
-                        <thead>
-                            <tr class="bg-surface-container-high border-b border-white/10">
-                                <th>ID</th>
-                                <th>Nombre</th>
-                                <th>Cantidad</th>
-                                <th>Precio Unitario</th>
-                                <th>Subtotal</th>
-                                <th></th>
-                            </tr>
-                        </thead>
-                        <tbody id="caja-body">
-                            <!-- La tabla inicia limpia. Usa 'Agregar fila' para añadir ítems manualmente -->
+                        <thead><tr><th>Mesa</th><th>Orden</th><th>Desde</th><th class="text-right">Total registrado</th><th></th></tr></thead>
+                        <tbody>
+                            @foreach($pedidosPorCobrar as $pedido)
+                                <tr>
+                                    <td class="font-bold">{{ $pedido->mesa->nombre ?? 'Mesa #'.$pedido->mesa_id }}</td>
+                                    <td>#{{ $pedido->numero_orden ?? $pedido->id }}</td>
+                                    <td class="text-slate-300">{{ $pedido->created_at?->format('d/m H:i') ?? '—' }}</td>
+                                    <td class="text-right font-black">{{ \App\Support\Dinero::formato(\App\Support\Dinero::desdeBaseDeDatos($pedido->getRawOriginal('monto_total'))) }}</td>
+                                    <td class="text-right">
+                                        <a href="{{ route('admin.checkout', ['id' => $pedido->mesa_id]) }}" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-primary/10 border border-primary/20 text-primary text-xs font-bold uppercase tracking-wider hover:bg-primary hover:text-on-primary transition-all">
+                                            <span class="material-symbols-outlined text-sm">payments</span> Cobrar
+                                        </a>
+                                    </td>
+                                </tr>
+                            @endforeach
                         </tbody>
                     </table>
                 </div>
-            </div>
-        @else
-            @cannot('ventas.consultar')
-            <div class="bg-surface-container-low border border-white/5 rounded-2xl p-8 shadow-2xl mb-8 text-center">
-                <span class="material-symbols-outlined text-4xl text-primary">point_of_sale</span>
-                <h3 class="text-xl font-black text-white mt-3">Caja abierta</h3>
-                <p class="text-sm text-slate-400 mt-2">Para cobrar, abre la mesa desde <a href="{{ route('admin.mesas') }}" class="text-primary font-bold">Mesas</a> y usa la opción de cobro. El resumen de ventas del turno es exclusivo del administrador.</p>
-            </div>
-            @else
-            <!-- VISTA DE REPORTE DEL TURNO ACTIVO - Visible por defecto -->
+            @endif
+        </section>
+
+        @can('ventas.consultar')
+        <!-- ARQUEO DEL TURNO ACTIVO (solo administración) -->
+        <section id="arqueo" class="scroll-mt-24">
             @include('alquiler.partials.arqueo', ['arqueo' => $arqueo, 'titulo' => 'Arqueo del turno en curso'])
             <div class="bg-surface-container-low border border-white/5 rounded-2xl p-6 shadow-2xl mb-8">
                 <div class="mb-5 flex flex-col sm:flex-row justify-between sm:items-center gap-4 border-b border-white/5 pb-4">
@@ -274,8 +359,8 @@
                     </table>
                 </div>
             </div>
-            @endcannot
-        @endif
+        </section>
+        @endcan
     @endif
 </div>
 @endsection
@@ -353,91 +438,20 @@
 @endpush
 
 @push('scripts')
-    <script src="/js/pos-printer.js"></script>
-    @php
-        // Prefer inlining the local source when present to avoid Vite/dev-server 404s in development environments.
-        // Prefer a pre-copied public file if present to avoid inlining issues
-        if (file_exists(public_path('js/pages/caja.inline.js'))) {
-            echo '<script src="' . asset('js/pages/caja.inline.js') . '"></script>';
-        } elseif (file_exists(resource_path('js/pages/caja.js'))) {
-            $__c = file_get_contents(resource_path('js/pages/caja.js'));
-            // strip BOM if present and escape closing script tags to avoid truncation
-            $__c = preg_replace('/^\xEF\xBB\xBF/', '', $__c);
-            $__c = str_replace('</script>', '<\/script>', $__c);
-            echo '<script>' . PHP_EOL . $__c . PHP_EOL . '</script>';
-        } else {
-            if (function_exists('vite')) {
-                try {
-                    echo vite('resources/js/pages/caja.js');
-                } catch (\Illuminate\Foundation\ViteException $e) {
-                    if (file_exists(public_path('build/manifest.json'))) {
-                        echo '<script type="module" src="' . asset('js/pages/caja.js') . '"></script>';
-                    } else {
-                        echo '<script type="module" src="http://localhost:5173/resources/js/pages/caja.js"></script>';
-                    }
-                }
-            } else {
-                if (file_exists(public_path('build/manifest.json'))) {
-                    echo '<script type="module" src="' . asset('js/pages/caja.js') . '"></script>';
-                } else {
-                    // Last resort: point to vite dev server
-                    echo '<script type="module" src="http://localhost:5173/resources/js/pages/caja.js"></script>';
-                }
-            }
-        }
-    @endphp
-
-    <script>
-        window.COMPANY = {
-            name: 'ESENCIA RETRO',
-            nit: '1,007,450,540',
-            rut: '',
-            phone: '3162218491 - 3209180085',
-            city: 'Bogotá',
-            email: 'esenciaretro10@gmail.com',
-            address: ''
-        };
-        window.NEXT_INVOICE_NO = '{{ ($nextInvoiceNo ?? '') ?: '0001' }}';
-        window.CAJA_PRELOAD = {!! json_encode($cajaPreload ?? null) !!};
-        window.ALL_PRODUCTS = {!! json_encode(\App\Models\Producto::activos()->get(['id', 'nombre', 'precio'])) !!};
-    </script>
-
-    <script>
-        document.addEventListener('DOMContentLoaded', function () {
-            if (window.CAJA_PRELOAD && Array.isArray(window.CAJA_PRELOAD.items) && window.CAJA_PRELOAD.items.length) {
-                const products = window.ALL_PRODUCTS || [];
-                const byId = {};
-                products.forEach(p => byId[p.id] = p);
-                
-                const tbody = document.getElementById('caja-body');
-                if (!tbody) return;
-                tbody.innerHTML = '';
-                let total = 0;
-                
-                window.CAJA_PRELOAD.items.forEach(it => {
-                    const prod = byId[it.producto_id] || { id: it.producto_id, nombre: '', precio: 0 };
-                    const qty = parseInt(it.cant, 10) || 1;
-                    const price = parseFloat(prod.precio) || 0;
-                    const subtotal = price * qty;
-                    total += subtotal;
-
-                    const tr = document.createElement('tr');
-                    tr.innerHTML = `
-                        <td><input class="caja-id text-sm" value="${prod.id}"></td>
-                        <td><input class="caja-name w-full text-sm" value="${prod.nombre}" placeholder="Nombre del producto"></td>
-                        <td><input type="number" min="0" step="1" class="caja-cant" value="${qty}"></td>
-                        <td><div class="caja-price" data-price="${price}">$${price.toFixed(2)}</div></td>
-                        <td class="caja-sub">$${subtotal.toFixed(2)}</td>
-                        <td><input type="button" class="remove-row" value="Quitar"></td>
-                    `;
-                    tbody.appendChild(tr);
-                });
-
-                const totalEl = document.getElementById('caja-total');
-                if (totalEl) totalEl.textContent = '$' + total.toFixed(2);
-                const recibidoEl = document.getElementById('caja-recibido');
-                if (recibidoEl) recibidoEl.textContent = '$0';
-            }
-        });
-    </script>
+    @if($activeCaja)
+        {{-- Datos del formulario como JSON (escapado por @json, nunca como HTML) --}}
+        @php
+            $cajaConfig = [
+                'urlVenta' => route('admin.caja.ventas'),
+                'urlRecibo' => route('admin.pos.receipt', ['id' => '__FACTURA__']),
+                'turnoId' => $activeCaja->id,
+                'usuarioId' => auth()->id(),
+                'catalogo' => $catalogo,
+                'precarga' => $cajaPreload,
+                'avisoPrecarga' => $avisoPrecarga,
+            ];
+        @endphp
+        <script type="application/json" id="caja-config">@json($cajaConfig)</script>
+        @vite('resources/js/pages/caja.js')
+    @endif
 @endpush
