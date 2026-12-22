@@ -667,7 +667,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $datosCobro = $resultado['datos'];
 
         if (! $resultado['repetida']) {
-            Notificar::pedido((int) $id);
+            Notificar::pedido((int) $id, null, 'cobrado'); // la cocina retira el pedido sin aviso sonoro
         }
 
         if ($request->ajax() || $request->expectsJson()) {
@@ -969,60 +969,14 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         return redirect()->route('admin.alquiler.list')->with('status', 'Factura eliminada');
     })->middleware('permiso:facturas.eliminar')->name('alquiler.delete');
 
-    // Cocina (Web)
-    Route::get('/cocina', function (Request $request) {
-        // Solo pedidos POS pendientes; sin alquileres/eventos ni, sin permiso, mesas administrativas
-        $orders = AccesoFacturas::pedidosDeCocina()
-            ->with(['productos.producto', 'productos.estatusTracking', 'mesa'])
-            ->orderBy('id', 'desc')
-            ->get();
-        if ($request->ajax() || $request->has('partial')) {
-            return view('cocina.partials.list', compact('orders'));
-        }
-        return view('cocina.index', compact('orders'));
-    })->middleware('permiso:cocina.gestionar')->name('cocina');
-
-    /*
-     * Estado de preparación de un ítem (cocina). Atómico y con el mismo orden de
-     * bloqueos que ventas y cobros: mesa -> factura -> ítem. Si la factura se cobró
-     * (o el ítem desapareció) mientras la cocina actualizaba, se rechaza sin cambios:
-     * una actualización tardía nunca modifica un pedido ya cobrado. La notificación
-     * en tiempo real se envía después del commit.
-     */
-    Route::post('/cocina/item/{id}/status', function (Request $request, $id) {
-        $pxf = App\Models\ProductoXFactura::findOrFail($id);
-        $datos = $request->validate([
-            'estatus' => 'required|string|in:pendiente,en preparacion,entregado',
-        ]);
-
-        // El ítem debe pertenecer a un pedido que la cocina puede operar (POS pendiente
-        // y, sin permiso, de mesa no administrativa). Si no, se responde como inexistente.
-        if (! AccesoFacturas::esPedidoDeCocina($pxf->factura)) {
-            abort(404);
-        }
-        $mesaId = $pxf->factura->mesa_id;
-
-        DB::transaction(function () use ($pxf, $mesaId, $datos) {
-            if ($mesaId) {
-                Mesa::whereKey($mesaId)->lockForUpdate()->first();
-            }
-            $factura = Factura::whereKey($pxf->factura_id)->lockForUpdate()->first();
-            $item = App\Models\ProductoXFactura::whereKey($pxf->id)->lockForUpdate()->first();
-            if (! $factura || ! $item || (int) $item->factura_id !== (int) $factura->id || ! AccesoFacturas::esPedidoDeCocina($factura)) {
-                throw OperacionRechazada::conflicto('El pedido ya fue cobrado o modificado; no se cambió el estado del producto.', route('admin.cocina'));
-            }
-
-            \App\Models\EstatusXFactura::updateOrCreate(['productosxfactura_id' => $item->id], ['estatus' => $datos['estatus']]);
-        }, 3);
-
-        Notificar::pedido($mesaId ? (int) $mesaId : null);
-
-        if ($request->ajax() || $request->expectsJson()) {
-            return response()->json(['success' => true, 'estatus' => $datos['estatus']]);
-        }
-
-        return redirect()->route('admin.cocina')->with('success', 'Estatus del producto actualizado.');
-    })->middleware('permiso:cocina.gestionar')->name('cocina.item.status');
+    // Cocina (Web): pedidos POS pendientes reales, mismo servicio que la API
+    // (App\Support\Cocina\PedidosCocina). Estados solo hacia adelante, atómicos
+    // (mesa -> factura -> ítem), sin cambios en pedidos cobrados; la notificación en
+    // tiempo real se envía después del commit y solo si algo cambió.
+    Route::get('/cocina', [\App\Http\Controllers\CocinaController::class, 'index'])
+        ->middleware('permiso:cocina.gestionar')->name('cocina');
+    Route::post('/cocina/item/{id}/status', [\App\Http\Controllers\CocinaController::class, 'estadoItem'])
+        ->whereNumber('id')->middleware('permiso:cocina.gestionar')->name('cocina.item.status');
 
     // Caja web views and actions
     Route::get('/caja', [CajaController::class, 'index'])->middleware('permiso:caja.operar')->name('caja');

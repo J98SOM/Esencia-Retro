@@ -69,9 +69,10 @@ class AccesosSecundariosTest extends TestCase
         $this->get('/admin/cocina?partial=1')->assertOk()
             ->assertSee($url($normal), false)->assertDontSee($url($admin), false)->assertDontSee($url($evento), false);
 
-        // El administrador conserva la vista completa
+        // El administrador ve también las mesas administrativas, pero (etapa 05.3) la
+        // cocina trabaja solo con pedidos POS, incluso para administración: ningún alquiler
         $this->actingAs($this->admin())->get('/admin/cocina')->assertOk()
-            ->assertSee($url($normal), false)->assertSee($url($admin), false)->assertSee($url($evento), false);
+            ->assertSee($url($normal), false)->assertSee($url($admin), false)->assertDontSee($url($evento), false);
     }
 
     public function test_cocina_no_ve_pedidos_pagados_con_variantes_de_estado(): void

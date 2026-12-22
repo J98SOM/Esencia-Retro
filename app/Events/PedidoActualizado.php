@@ -17,6 +17,9 @@ class PedidoActualizado implements ShouldBroadcastNow
     public $message;
     public $tipoCambio;
 
+    /** Identificador único del evento: el navegador descarta los repetidos. */
+    public $eventoId;
+
     /**
      * Create a new event instance.
      */
@@ -24,6 +27,7 @@ class PedidoActualizado implements ShouldBroadcastNow
     {
         $this->mesaId = $mesaId;
         $this->tipoCambio = $tipoCambio;
+        $this->eventoId = (string) \Illuminate\Support\Str::uuid();
 
         // El canal lo reciben todos los roles operativos: la actividad de una mesa
         // administrativa no se describe (productos, nombre de mesa) en el mensaje.
@@ -52,6 +56,7 @@ class PedidoActualizado implements ShouldBroadcastNow
             'mesaId' => $this->mesaId,
             'message' => $this->message,
             'tipoCambio' => $this->tipoCambio,
+            'eventoId' => $this->eventoId,
         ];
     }
 

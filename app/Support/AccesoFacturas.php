@@ -61,19 +61,17 @@ final class AccesoFacturas
     }
 
     /**
-     * Pedidos que la cocina puede ver y operar: facturas pendientes de cobro.
-     * - Sin "alquiler.gestionar": solo POS (nunca alquileres/eventos).
+     * Pedidos que la cocina puede ver y operar: facturas POS pendientes de cobro.
+     * - Solo POS para todos los roles, también administración (etapa 05.3): la
+     *   cocina nunca trabaja con alquileres/eventos.
      * - Sin "mesas.administrativas": nunca de mesas administrativas.
      * Sin límite de turno: un pedido abierto sigue en cocina.
      */
     public static function pedidosDeCocina(): Builder
     {
         $query = Factura::query()
+            ->where('facturas.tipo', 'pos')
             ->whereNotIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
-
-        if (! Gate::allows('alquiler.gestionar')) {
-            $query->where('tipo', 'pos');
-        }
 
         if (! Gate::allows('mesas.administrativas')) {
             $query->where(fn ($q) => $q->whereNull('facturas.mesa_id')

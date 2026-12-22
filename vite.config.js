@@ -14,6 +14,8 @@ export default defineConfig({
                 'resources/js/pages/caja.js',
                 'resources/js/pos-printer.js',
                 'resources/js/cobros-pendientes.js',
+                // Cocina: lista de pedidos en tiempo real (ver resources/views/cocina/index.blade.php)
+                'resources/js/pages/cocina.js',
             ],
             refresh: true,
         }),

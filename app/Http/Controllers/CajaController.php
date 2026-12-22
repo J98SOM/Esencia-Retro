@@ -409,7 +409,7 @@ class CajaController extends Controller
         $datos = $resultado['datos'];
         if (! $resultado['repetida']) {
             $this->registrarEventoPagada($datos);
-            Notificar::pedido($datos['mesa_id'] ?? null);
+            Notificar::pedido($datos['mesa_id'] ?? null, null, 'cobrado');
         }
 
         return $this->respuestaVenta($datos, $resultado['repetida']);

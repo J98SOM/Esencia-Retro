@@ -119,8 +119,11 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Kitchen endpoints (for cocina users)
     Route::middleware('permiso:cocina.gestionar')->group(function () {
-        Route::get('/kitchen/orders', [KitchenController::class, 'index']);
-        Route::post('/kitchen/orders/{id}/status', [KitchenController::class, 'updateStatus']);
+        // Pedidos reales de MySQL (App\Support\Cocina\PedidosCocina, igual que /admin/cocina).
+        // orders/{id} = factura (pedido completo, exige "version"); items/{id} = ítem.
+        Route::get('/kitchen/orders', [KitchenController::class, 'index'])->name('api.kitchen.orders');
+        Route::post('/kitchen/orders/{id}/status', [KitchenController::class, 'updateStatus'])->whereNumber('id')->name('api.kitchen.orders.status');
+        Route::post('/kitchen/items/{id}/status', [KitchenController::class, 'updateItemStatus'])->whereNumber('id')->name('api.kitchen.items.status');
     });
 
     // Alquiler API endpoints (JSON) for frontend (solo administración)
