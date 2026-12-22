@@ -103,7 +103,19 @@
                             <p class="text-lg font-bold text-white">${{ number_format($precioTotal, 0, ',', '.') }}</p>
                             <div class="flex items-center gap-2">
                                 @if(($prod && $prod->esPetaco()) || $item->petacoItems->isNotEmpty())
-                                    <button type="button" onclick="openEditPetacoModal({{ $item->id }}, '{{ addslashes($prod->nombre ?? $item->descripcion) }}', '{{ number_format($item->precio_unitario, 0, ',', '.') }}', {{ json_encode($item->petacoItems->map(fn($pi) => ['producto_id' => $pi->producto_id, 'cantidad' => $pi->cantidad])) }})" class="text-amber-400 hover:text-amber-300 p-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 transition-colors" title="Editar bebidas de este Petaco">
+                                    @php
+                                        // Datos del petaco para el modal: cada bebida con su id persistente y la versión
+                                        // de la composición (el servidor rechaza un formulario desactualizado)
+                                        $datosPetaco = [
+                                            'item_id' => $item->id,
+                                            'nombre' => $prod->nombre ?? $item->descripcion,
+                                            'precio' => number_format($item->precio_unitario, 0, ',', '.'),
+                                            'cantidad' => (int) $item->cantidad,
+                                            'version' => \App\Support\Ventas\EdicionPetaco::version($item),
+                                            'componentes' => $item->petacoItems->sortBy('id')->values()->map(fn ($pi) => ['id' => $pi->id, 'producto_id' => $pi->producto_id, 'cantidad' => $pi->cantidad, 'nombre' => $pi->producto->nombre ?? 'Bebida']),
+                                        ];
+                                    @endphp
+                                    <button type="button" data-petaco="{{ json_encode($datosPetaco) }}" onclick="openEditPetacoModal(JSON.parse(this.dataset.petaco))" class="text-amber-400 hover:text-amber-300 p-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 transition-colors" title="Editar bebidas de este Petaco">
                                         <span class="material-symbols-outlined text-base">edit_note</span>
                                     </button>
                                 @endif
@@ -177,6 +189,11 @@
 
     <form id="form-edit-ordered-petaco" method="POST" action="">
         @csrf
+        <input type="hidden" name="version" id="edit-ordered-petaco-version" value="">
+        <label class="flex items-center gap-2 mb-3 text-xs font-bold text-slate-300">
+            Cantidad de petacos
+            <input type="number" name="cantidad" id="edit-ordered-petaco-cantidad" min="1" value="1" class="w-20 bg-surface-container-low border border-white/10 rounded-xl text-sm text-white p-2 text-center focus:outline-none focus:border-primary font-bold">
+        </label>
         <div class="space-y-3 min-h-[260px] pb-36 overflow-y-auto pr-2" id="edit-ordered-petaco-drinks-list">
             <!-- Dynamic drink rows -->
         </div>
@@ -201,44 +218,90 @@
 @push('scripts')
 <script>
     // Functions for editing ordered petaco modal
-    window.openEditPetacoModal = function(itemId, productName, productPrice, currentItems) {
+    // Edición de un petaco ya pedido: cada bebida conserva su id persistente (el servidor
+    // solo ajusta las diferencias) y se envía la versión de la composición que se ve.
+    let filaPetaco = 0; // índice único por fila (no se reutiliza al eliminar filas)
+    window.openEditPetacoModal = function(datos) {
         const form = document.getElementById('form-edit-ordered-petaco');
-        form.action = `/admin/mesas/{{ $mesaId }}/pedido/item/${itemId}/petaco-items`;
-        
-        document.getElementById('edit-ordered-petaco-title').textContent = 'Editar Bebidas: ' + productName;
-        document.getElementById('edit-ordered-petaco-price-tag').textContent = '$' + productPrice;
-        
+        form.action = `/admin/mesas/{{ $mesaId }}/pedido/item/${Number(datos.item_id)}/petaco-items`;
+
+        document.getElementById('edit-ordered-petaco-title').textContent = 'Editar Bebidas: ' + datos.nombre;
+        document.getElementById('edit-ordered-petaco-price-tag').textContent = '$' + datos.precio;
+        document.getElementById('edit-ordered-petaco-version').value = datos.version;
+        document.getElementById('edit-ordered-petaco-cantidad').value = datos.cantidad;
+
         const container = document.getElementById('edit-ordered-petaco-drinks-list');
-        container.innerHTML = '';
-        
-        if (currentItems && currentItems.length > 0) {
-            currentItems.forEach(it => {
-                window.addEditOrderedPetacoDrinkRow(it.producto_id, it.cantidad);
+        container.replaceChildren();
+
+        if (datos.componentes && datos.componentes.length > 0) {
+            datos.componentes.forEach(it => {
+                window.addEditOrderedPetacoDrinkRow(it.producto_id, it.cantidad, it.id, it.nombre);
             });
         } else {
             window.addEditOrderedPetacoDrinkRow();
         }
-        
+
         openModal('modal-edit-ordered-petaco');
     };
 
-    window.addEditOrderedPetacoDrinkRow = function(selectedId = null, qty = 1) {
+    window.addEditOrderedPetacoDrinkRow = function(selectedId = null, qty = 1, componenteId = null, nombre = '') {
         const container = document.getElementById('edit-ordered-petaco-drinks-list');
         if (!container) return;
-        const index = container.children.length;
-        
+        const index = filaPetaco++;
+        const disponible = selectedId === null || availableBeverages.some(b => String(b.id) === String(selectedId));
+
         const row = document.createElement('div');
         row.className = 'flex items-center gap-2 edit-drink-row bg-surface-container-highest/60 p-2.5 sm:p-3 rounded-xl border border-white/5 relative';
-        row.innerHTML = `
-            ${window.renderSearchableDrinkSelectHtml(selectedId, `components[${index}][producto_id]`)}
-            <div class="w-24 sm:w-28 flex-shrink-0 flex items-center gap-1">
-                <span class="text-[11px] text-slate-400 font-bold">Cant:</span>
-                <input type="number" name="components[${index}][cantidad]" min="1" value="${qty}" class="w-full bg-surface-container-low border border-white/10 rounded-xl text-xs sm:text-sm text-white p-2 text-center focus:outline-none focus:border-primary font-bold">
-            </div>
-            <button type="button" onclick="this.closest('.edit-drink-row').remove()" class="text-error hover:text-error-container p-2 rounded-xl bg-error/10 hover:bg-error/20 transition-colors flex-shrink-0" title="Eliminar fila">
-                <span class="material-symbols-outlined text-lg">delete</span>
-            </button>
-        `;
+        if (componenteId !== null) row.dataset.componente = componenteId;
+        if (disponible) {
+            row.innerHTML = window.renderSearchableDrinkSelectHtml(selectedId, `components[${index}][producto_id]`);
+        } else {
+            // Bebida archivada: se puede conservar o disminuir, pero no cambiar ni aumentar
+            const fija = document.createElement('div');
+            fija.className = 'flex-1 min-w-0 text-xs sm:text-sm text-slate-200';
+            const nombreEl = document.createElement('span');
+            nombreEl.className = 'font-bold';
+            nombreEl.textContent = nombre || 'Bebida';
+            const nota = document.createElement('span');
+            nota.className = 'block text-[10px] text-amber-400';
+            nota.textContent = 'No disponible: solo se puede conservar o disminuir';
+            const oculto = document.createElement('input');
+            oculto.type = 'hidden';
+            oculto.name = `components[${index}][producto_id]`;
+            oculto.value = selectedId;
+            fija.append(nombreEl, nota, oculto);
+            row.appendChild(fija);
+        }
+        if (componenteId !== null) {
+            const id = document.createElement('input');
+            id.type = 'hidden';
+            id.name = `components[${index}][id]`;
+            id.value = componenteId;
+            row.appendChild(id);
+        }
+        const cantidad = document.createElement('div');
+        cantidad.className = 'w-24 sm:w-28 flex-shrink-0 flex items-center gap-1';
+        const etiqueta = document.createElement('span');
+        etiqueta.className = 'text-[11px] text-slate-400 font-bold';
+        etiqueta.textContent = 'Cant:';
+        const entrada = document.createElement('input');
+        entrada.type = 'number';
+        entrada.name = `components[${index}][cantidad]`;
+        entrada.min = '1';
+        if (!disponible) entrada.max = String(qty);
+        entrada.value = qty;
+        entrada.className = 'w-full bg-surface-container-low border border-white/10 rounded-xl text-xs sm:text-sm text-white p-2 text-center focus:outline-none focus:border-primary font-bold';
+        cantidad.append(etiqueta, entrada);
+        const quitar = document.createElement('button');
+        quitar.type = 'button';
+        quitar.title = 'Eliminar fila';
+        quitar.className = 'text-error hover:text-error-container p-2 rounded-xl bg-error/10 hover:bg-error/20 transition-colors flex-shrink-0';
+        const icono = document.createElement('span');
+        icono.className = 'material-symbols-outlined text-lg';
+        icono.textContent = 'delete';
+        quitar.appendChild(icono);
+        quitar.addEventListener('click', () => row.remove());
+        row.append(cantidad, quitar);
         container.appendChild(row);
     };
 
@@ -351,22 +414,27 @@
                 fetch(this.action, {
                     method: 'POST',
                     headers: {
-                        'X-Requested-With': 'XMLHttpRequest'
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'Accept': 'application/json'
                     },
                     body: formData
                 })
                 .then(res => res.json())
                 .then(data => {
                     if (!data.success) {
-                        alert(data.message || 'No se pudo actualizar el pedido.');
+                        let mensaje = data.message || 'No se pudo actualizar el pedido.';
+                        if (data.errors) {
+                            const primero = Object.values(data.errors)[0];
+                            if (Array.isArray(primero) && primero.length) mensaje = primero[0];
+                        }
+                        alert(mensaje);
+                        refreshPedidoUI(); // muestra la composición vigente (y su nueva versión)
                         return;
                     }
-                    if (data.success) {
-                        if (data.html) {
-                            updateDOMFromHtml(data.html);
-                        } else {
-                            refreshPedidoUI();
-                        }
+                    if (data.html) {
+                        updateDOMFromHtml(data.html);
+                    } else {
+                        refreshPedidoUI();
                     }
                 })
                 .catch(err => console.error('Error al actualizar petaco:', err))

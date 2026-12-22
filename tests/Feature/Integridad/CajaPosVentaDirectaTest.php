@@ -326,6 +326,8 @@ class CajaPosVentaDirectaTest extends TestCase
         // Otro trabajador cambia las bebidas: el total sigue siendo 50.000
         $this->post("/admin/mesas/{$mesa->id}/pedido/item/{$item->id}/petaco-items", [
             'components' => [['producto_id' => $otraBebida->id, 'cantidad' => 2]],
+            // Etapa 05.3: la edición exige la versión de la composición que se estaba viendo
+            'version' => \App\Support\Ventas\EdicionPetaco::version($item),
         ], ['X-Requested-With' => 'XMLHttpRequest', 'Accept' => 'application/json'])->assertOk();
         $this->assertNotSame($huellaVista, PedidoPos::huella($factura));
 

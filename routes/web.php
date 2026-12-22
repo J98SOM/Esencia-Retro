@@ -485,8 +485,11 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             return $mensaje;
         }, 3);
 
-        $mesaNombre = $mesa->nombre ?: 'Mesa '.$mesaId;
-        Notificar::pedido((int) $mesaId, str_replace(':mesa', $mesaNombre, $resultado['evento']), $tipoEvento);
+        // Sin cambios reales (p. ej. un petaco guardado igual): sin notificación
+        if ($resultado['evento'] !== null) {
+            $mesaNombre = $mesa->nombre ?: 'Mesa '.$mesaId;
+            Notificar::pedido((int) $mesaId, str_replace(':mesa', $mesaNombre, $resultado['evento']), $tipoEvento);
+        }
 
         if ($request->ajax() || $request->expectsJson()) {
             return response()->json(['success' => true, 'html' => $renderPedidoHtml($mesaId), 'message' => $resultado['mensaje']]);
@@ -547,23 +550,43 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         }, 'actualizado');
     })->middleware('permiso:pedidos.gestionar')->name('pedido.update_item');
 
+    /*
+     * Bebidas de un petaco ya pedido (y, opcionalmente, la cantidad de petacos).
+     * Edición incremental por identificadores persistentes de cada bebida
+     * (App\Support\Ventas\EdicionPetaco): solo se mueve inventario por las
+     * diferencias; exige la versión de la composición que se estaba viendo.
+     */
     Route::post('/mesas/{mesaId}/pedido/item/{itemId}/petaco-items', function (Request $request, $mesaId, $itemId) use ($modificarPedido) {
-        $componentes = PedidoPos::validarComponentes($request->input('components', []));
+        $filas = \App\Support\Ventas\EdicionPetaco::validarFormato($request->input('components', []));
+        $version = $request->input('version'); // se valida después de los permisos (EdicionPetaco::aplicar)
+        $version = is_string($version) ? $version : null;
+        $cantidad = $request->input('cantidad');
+        if ($cantidad !== null && $cantidad !== '') {
+            if (! (is_int($cantidad) || (is_string($cantidad) && preg_match('/^\d{1,9}$/', trim($cantidad)))) || (int) $cantidad < 1 || (int) $cantidad > PedidoPos::MAX_CANTIDAD) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['cantidad' => 'La cantidad de petacos debe estar entre 1 y '.PedidoPos::MAX_CANTIDAD.'. Para quitar el petaco usa el botón de eliminar.']);
+            }
+            $cantidad = (int) $cantidad;
+        } else {
+            $cantidad = null;
+        }
 
-        return $modificarPedido($request, $mesaId, $itemId, function (ProductoXFactura $item) use ($componentes) {
-            if (! $item->producto || ! $item->producto->esPetaco()) {
+        return $modificarPedido($request, $mesaId, $itemId, function (ProductoXFactura $item, Factura $factura, Mesa $mesa) use ($filas, $version, $cantidad) {
+            $tieneBebidas = \App\Models\PetacoProducto::where('productosxfactura_id', $item->id)->exists();
+            if (! $tieneBebidas && (! $item->producto || ! $item->producto->esPetaco())) {
                 throw new OperacionRechazada('Solo los petacos tienen bebidas configurables.');
             }
-            // Reemplazo atómico: devolver las bebidas anteriores y descontar las nuevas;
-            // si alguna no tiene existencias, no cambia nada.
-            foreach (\App\Models\PetacoProducto::where('productosxfactura_id', $item->id)->orderBy('id')->get() as $anterior) {
-                $anterior->delete();
+            $r = \App\Support\Ventas\EdicionPetaco::aplicar($item, $factura, $mesa, $filas, $version, $cantidad);
+
+            $cambios = $r['retiradas'] + $r['ajustadas'] + $r['creadas'] + ($r['petacos'] !== $r['petacos_antes'] ? 1 : 0);
+            if ($cambios === 0) {
+                return ['mensaje' => 'El petaco no tenía cambios; no se modificó nada.', 'evento' => null];
             }
-            foreach ($componentes as $componente) {
-                \App\Models\PetacoProducto::create($componente + ['productosxfactura_id' => $item->id]);
+            $mensaje = 'Petaco actualizado.';
+            if ($r['item_nuevo']) {
+                $mensaje .= ' Los petacos adicionales quedaron como un pedido nuevo pendiente; los ya preparados no cambian.';
             }
 
-            return ['mensaje' => 'Bebidas del petaco actualizadas.', 'evento' => "Se actualizaron las bebidas de {$item->descripcion} en :mesa"];
+            return ['mensaje' => $mensaje, 'evento' => "Se actualizó {$item->descripcion} en :mesa"];
         }, 'actualizado');
     })->middleware('permiso:pedidos.gestionar')->name('pedido.update_petaco_items');
 

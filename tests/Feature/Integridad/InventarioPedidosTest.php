@@ -218,6 +218,8 @@ class InventarioPedidosTest extends TestCase
         $this->withHeader('X-Requested-With', 'XMLHttpRequest')
             ->postJson("/admin/mesas/{$mesa->id}/pedido/item/{$item->id}/petaco-items", [
                 'components' => [['producto_id' => $this->cerveza->id, 'cantidad' => 5]],
+                // Etapa 05.3: la edición exige la versión de la composición que se estaba viendo
+                'version' => \App\Support\Ventas\EdicionPetaco::version($item->fresh()),
             ])->assertOk();
         $this->assertSame(5, $this->stock($this->botellas));
         $this->assertSame(20, $this->stock($this->ronMl));
@@ -226,6 +228,7 @@ class InventarioPedidosTest extends TestCase
         $this->withHeader('X-Requested-With', 'XMLHttpRequest')
             ->postJson("/admin/mesas/{$mesa->id}/pedido/item/{$item->id}/petaco-items", [
                 'components' => [['producto_id' => $this->cerveza->id, 'cantidad' => 11]],
+                'version' => \App\Support\Ventas\EdicionPetaco::version($item->fresh()),
             ])->assertStatus(409);
         $this->assertSame(5, $this->stock($this->botellas));
         $this->assertSame(1, PetacoProducto::where('productosxfactura_id', $item->id)->count());
