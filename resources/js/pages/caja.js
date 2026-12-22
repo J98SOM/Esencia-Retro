@@ -31,10 +31,13 @@ import {
     urlRecibo,
 } from '../pos-printer.js';
 import {
+    clasificarRespuesta,
     cobrosPendientesDe,
     descartarCobrosAntiguos,
     enviarCobroPendiente,
+    leerRespuesta,
     mensajeDeRespuesta,
+    mensajeDesconocido,
     olvidarCobroPendiente,
 } from '../cobros-pendientes.js';
 
@@ -505,8 +508,8 @@ function iniciarCaja(cfg) {
         aplicarBloqueo();
         avisar('');
         if (window.showLoader) window.showLoader('Registrando la venta...');
-        let respuesta;
-        let datos = {};
+        let respuesta = null;
+        let lectura = { datos: {}, jsonValido: false };
         try {
             respuesta = await fetch(cfg.urlVenta, {
                 method: 'POST',
@@ -521,42 +524,38 @@ function iniciarCaja(cfg) {
                 },
                 body: JSON.stringify(op.cuerpo),
             });
-            datos = await respuesta.json().catch(() => ({}));
+            lectura = await leerRespuesta(respuesta);
         } catch (e) {
             respuesta = null;
         } finally {
             if (window.hideLoader) window.hideLoader();
             enviando = false;
         }
+        const datos = lectura.datos;
+        const r = clasificarRespuesta(respuesta, datos, lectura.jsonValido);
 
-        if (!respuesta || respuesta.status >= 500 || [401, 403, 419].includes(respuesta.status)) {
-            // Resultado desconocido: se conserva la operación (misma clave, mismos datos).
-            // 401/419/403 tampoco prueban nada: la venta pudo registrarse en un envío anterior.
-            cerrarVentana(ventana);
-            aplicarBloqueo();
-            if (!respuesta) {
-                avisar('No se pudo confirmar la venta por un problema de conexión. Pulsa "Verificar venta" cuando vuelva la conexión: no se cobrará dos veces.');
-            } else if (respuesta.status === 419 || respuesta.status === 401) {
-                avisar('La sesión expiró. Recarga la pantalla e inicia sesión: la venta sigue pendiente de verificación con los mismos datos y no se duplicará.', 'error', recargar);
-            } else if (respuesta.status === 403) {
-                avisar(mensajeDeRespuesta(datos, 'Acceso denegado.') + ' La venta sigue pendiente de verificación.');
-            } else {
-                avisar(`El servidor no confirmó la venta (error ${respuesta.status}). Pulsa "Verificar venta" para reintentarla con los mismos datos.`);
-            }
-            return;
-        }
-
-        if (respuesta.ok && datos && datos.factura_id) {
+        if (r.estado === 'confirmado') {
             escribirJson(localStorage, CLAVE_PENDIENTE, null);
             ventaConfirmada(op, datos, ventana);
             return;
         }
 
-        // Rechazo definitivo: la venta NO se registró; se puede corregir y reintentar
+        if (r.estado === 'desconocido') {
+            // Resultado desconocido (red, 5xx, saturación, sesión, 403, redirección, 200 sin
+            // confirmación, JSON inválido): se conserva la operación (misma clave, mismos datos).
+            cerrarVentana(ventana);
+            aplicarBloqueo();
+            const mensaje = mensajeDesconocido(r, 'la venta', datos) + ' Pulsa "Verificar venta" para comprobarla.';
+            avisar(mensaje, 'error', r.motivo === 'sesion' ? recargar : undefined);
+            return;
+        }
+
+        // Rechazo definitivo del servidor (JSON de error 400/404/409/410/422): la venta NO
+        // se registró; se puede corregir y reintentar
         escribirJson(localStorage, CLAVE_PENDIENTE, null);
         cerrarVentana(ventana);
         aplicarBloqueo();
-        ventaRechazada(respuesta.status, datos);
+        ventaRechazada(r.status, datos);
     }
 
     function ventaRechazada(estado, datos) {
@@ -787,14 +786,10 @@ function iniciarCaja(cfg) {
                     + ' Si el pedido sigue pendiente, cóbralo de nuevo desde "Cobrar mesas".';
                 boton.hidden = true;
             } else {
+                // Sin confirmación fiable: el cobro se conserva (misma clave y datos)
                 boton.disabled = false;
-                estado.textContent = r.status === 0
-                    ? 'Sin conexión: no se pudo verificar. Inténtalo de nuevo; no se cobrará dos veces.'
-                    : (r.status === 419 || r.status === 401)
-                        ? 'La sesión expiró: recarga e inicia sesión para verificarlo.'
-                        : r.status === 403
-                            ? mensajeDeRespuesta(r.datos, 'Acceso denegado.') + ' El cobro sigue pendiente de verificación.'
-                            : `El servidor no respondió (error ${r.status}). Inténtalo de nuevo.`;
+                fila.dataset.resultado = 'desconocido';
+                estado.textContent = mensajeDesconocido(r, 'el cobro', r.datos);
             }
         });
         return fila;

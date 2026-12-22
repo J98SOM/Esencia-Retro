@@ -108,21 +108,95 @@ export function descartarCobrosAntiguos() {
     return descartados;
 }
 
+/*
+ * Clasificación de la respuesta a una operación con clave de idempotencia (venta o
+ * cobro). Una operación pendiente SOLO se descarta con una confirmación fiable:
+ *
+ *  - 'confirmado':  2xx, JSON válido, sin redirección, con factura_id y sin
+ *                   success:false. El servidor la registró (ahora o antes).
+ *  - 'rechazado':   400, 404, 409, 410 o 422 con un cuerpo JSON de error del
+ *                   servidor (message, errors o success:false), sin redirección.
+ *                   Estos rechazos revierten toda la transacción (y la clave), así
+ *                   que la operación NO quedó registrada.
+ *  - 'desconocido': todo lo demás. Sin respuesta (red), 5xx, 408, 429 (saturación),
+ *                   401/419 (sesión), 403, una redirección a una pantalla HTML, un
+ *                   200 sin JSON o sin los datos de confirmación, un JSON inválido.
+ *                   Nada de eso demuestra que el envío original falló: la operación
+ *                   se conserva con la MISMA clave y los MISMOS datos.
+ */
+export const ESTADOS_RECHAZO = [400, 404, 409, 410, 422];
+
+/** Lee el cuerpo como JSON solo si el servidor declaró JSON y es un objeto. */
+export async function leerRespuesta(respuesta) {
+    const tipo = (respuesta.headers && respuesta.headers.get('content-type')) || '';
+    if (!/application\/(.+\+)?json/i.test(tipo)) {
+        return { datos: {}, jsonValido: false };
+    }
+    try {
+        const datos = await respuesta.json();
+        if (datos && typeof datos === 'object' && !Array.isArray(datos)) {
+            return { datos, jsonValido: true };
+        }
+    } catch (e) { /* cuerpo truncado o no JSON */ }
+    return { datos: {}, jsonValido: false };
+}
+
+/**
+ * @returns {{estado: 'confirmado'|'rechazado'|'desconocido', motivo: string, status: number}}
+ * motivo (solo desconocido): conexion, sesion, acceso, servidor, respuesta_invalida.
+ */
+export function clasificarRespuesta(respuesta, datos, jsonValido) {
+    if (!respuesta) {
+        return { estado: 'desconocido', motivo: 'conexion', status: 0 };
+    }
+    const status = respuesta.status;
+    const fiable = jsonValido && !respuesta.redirected;
+    if (fiable && respuesta.ok && entero(datos.factura_id) && datos.success !== false) {
+        return { estado: 'confirmado', motivo: '', status };
+    }
+    if (fiable && ESTADOS_RECHAZO.includes(status) && datos.success !== true
+        && (datos.success === false || typeof datos.message === 'string' || (datos.errors && typeof datos.errors === 'object'))) {
+        return { estado: 'rechazado', motivo: '', status };
+    }
+    let motivo = 'respuesta_invalida';
+    if (status === 401 || status === 419) motivo = 'sesion';
+    else if (status === 403) motivo = 'acceso';
+    else if (status >= 500 || status === 408 || status === 429) motivo = 'servidor';
+    if (respuesta.redirected || !jsonValido) motivo = (status === 401 || status === 419) ? 'sesion' : 'respuesta_invalida';
+    return { estado: 'desconocido', motivo, status };
+}
+
+/** Mensaje para un resultado desconocido ("la operación" = "la venta" / "el cobro"). */
+export function mensajeDesconocido(r, operacion, datos = {}) {
+    switch (r.motivo) {
+        case 'conexion':
+            return `No se pudo confirmar ${operacion} por un problema de conexión. Sigue pendiente de verificación con los mismos datos: no se registrará dos veces.`;
+        case 'sesion':
+            return `La sesión expiró. Recarga la página e inicia sesión: ${operacion} sigue pendiente de verificación con los mismos datos y no se registrará dos veces.`;
+        case 'acceso':
+            return mensajeDeRespuesta(datos, 'Acceso denegado.') + ` ${primeraMayuscula(operacion)} sigue pendiente de verificación.`;
+        case 'servidor':
+            return `El servidor está ocupado o falló (error ${r.status}) y no confirmó ${operacion}. Sigue pendiente: vuelve a verificarlo en unos momentos con los mismos datos.`;
+        default:
+            return `El servidor respondió de forma inesperada (${r.status ? 'código ' + r.status : 'sin datos'}) y no confirmó ${operacion}. `
+                + 'Sigue pendiente de verificación con los mismos datos: no se registrará dos veces.';
+    }
+}
+
+function primeraMayuscula(texto) {
+    return texto.charAt(0).toUpperCase() + texto.slice(1);
+}
+
 /**
  * Reenvía EXACTAMENTE el mismo cobro (misma clave y datos) con el CSRF actual.
- * Resultado:
- *  - {estado:'confirmado', datos}  el servidor lo registró (ahora o antes)
- *  - {estado:'rechazado', ...}     el servidor respondió que NO se registró
- *  - {estado:'desconocido', ...}   sin respuesta, error 5xx, o sesión/permiso
- *                                  (401, 403, 419): no se sabe si se registró antes,
- *                                  así que el registro se conserva.
+ * Devuelve la clasificación (ver clasificarRespuesta) más los datos recibidos.
  */
 export async function enviarCobroPendiente(registro, csrf) {
     const cuerpo = new FormData();
     cuerpo.append('_token', csrf || '');
     Object.entries(registro.campos).forEach(([k, v]) => cuerpo.append(k, v));
-    let respuesta;
-    let datos = {};
+    let respuesta = null;
+    let lectura = { datos: {}, jsonValido: false };
     try {
         respuesta = await fetch(registro.url, {
             method: 'POST',
@@ -130,17 +204,11 @@ export async function enviarCobroPendiente(registro, csrf) {
             credentials: 'same-origin',
             headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-TOKEN': csrf || '' },
         });
-        datos = await respuesta.json().catch(() => ({}));
+        lectura = await leerRespuesta(respuesta);
     } catch (e) {
-        return { estado: 'desconocido', status: 0, datos };
+        respuesta = null;
     }
-    if (respuesta.ok && datos && datos.success && datos.factura_id) {
-        return { estado: 'confirmado', status: respuesta.status, datos };
-    }
-    if (respuesta.status >= 500 || [401, 403, 419].includes(respuesta.status)) {
-        return { estado: 'desconocido', status: respuesta.status, datos };
-    }
-    return { estado: 'rechazado', status: respuesta.status, datos };
+    return { ...clasificarRespuesta(respuesta, lectura.datos, lectura.jsonValido), datos: lectura.datos };
 }
 
 export function mensajeDeRespuesta(datos, porDefecto) {
@@ -161,4 +229,7 @@ window.CobrosPendientes = {
     descartarCobrosAntiguos,
     enviarCobroPendiente,
     mensajeDeRespuesta,
+    leerRespuesta,
+    clasificarRespuesta,
+    mensajeDesconocido,
 };

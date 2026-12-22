@@ -565,7 +565,7 @@
                     cuerpo.append('_token', tokenCsrf());
                     Object.entries(pendiente.campos).forEach(([k, v]) => cuerpo.append(k, v));
                     let respuesta = null;
-                    let datos = {};
+                    let lectura = { datos: {}, jsonValido: false };
                     try {
                         respuesta = await fetch(checkoutForm.action, {
                             method: 'POST',
@@ -573,13 +573,17 @@
                             headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                             credentials: 'same-origin',
                         });
-                        datos = await respuesta.json().catch(() => ({}));
+                        lectura = await CP.leerRespuesta(respuesta);
                     } catch (err) {
                         respuesta = null;
                     }
                     hideLoader();
+                    const datos = lectura.datos;
+                    // Solo una confirmación fiable (o un rechazo JSON explícito) resuelve el cobro;
+                    // ver clasificarRespuesta en resources/js/cobros-pendientes.js
+                    const resultado = CP.clasificarRespuesta(respuesta, datos, lectura.jsonValido);
 
-                    if (respuesta && respuesta.ok && datos && datos.success && datos.factura_id) {
+                    if (resultado.estado === 'confirmado' && respuesta.ok && datos && datos.success && datos.factura_id) {
                         const abierto = quiereImprimir ? abrirRecibo(datos.factura_id, ventanaRecibo) : false;
                         olvidarPendiente();
                         mostrarCobroConfirmado(datos, quiereImprimir, abierto);
@@ -588,18 +592,15 @@
 
                     cerrarVentana();
                     const estado = respuesta ? respuesta.status : 0;
-                    // Sin respuesta, 5xx, sesión expirada (401/419) o acceso denegado (403): no prueban
-                    // que el cobro no se registró en un envío anterior; se conservan clave y datos.
-                    if (!respuesta || estado >= 500 || [401, 403, 419].includes(estado)) {
+                    // Sin confirmación fiable (red, 5xx, saturación, sesión, 403, redirección a una
+                    // pantalla HTML, 200 sin datos de confirmación, JSON inválido): no prueba que el
+                    // cobro no se registró; se conservan clave y datos.
+                    if (resultado.estado !== 'rechazado') {
                         reactivar();
-                        if (!respuesta) {
+                        if (resultado.motivo === 'conexion') {
                             mostrarAviso('No se pudo confirmar el cobro por un problema de conexión. Los montos quedan bloqueados: vuelve a pulsar "Finalizar pago" para verificarlo. Si ya se había registrado, no se cobrará dos veces. Si el pedido deja de aparecer, verifícalo desde Caja.');
-                        } else if (estado === 419 || estado === 401) {
-                            mostrarAviso('La sesión expiró. Recarga la página e inicia sesión: el cobro sigue pendiente de verificación con los mismos montos y no se cobrará dos veces.');
-                        } else if (estado === 403) {
-                            mostrarAviso(CP.mensajeDeRespuesta(datos, 'No tienes acceso a esta mesa.') + ' El cobro sigue pendiente de verificación.');
                         } else {
-                            mostrarAviso('El servidor no confirmó el cobro (error ' + estado + '). Vuelve a pulsar "Finalizar pago" para verificarlo con los mismos montos.');
+                            mostrarAviso(CP.mensajeDesconocido(resultado, 'el cobro', datos) + ' Vuelve a pulsar "Finalizar pago" para verificarlo con los mismos montos; si el pedido deja de aparecer, verifícalo desde Caja.');
                         }
                         return;
                     }
