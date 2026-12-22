@@ -27,7 +27,8 @@ use LogicException;
  *        su descuento real es desconocido; no se devuelven y se registra una
  *        conciliación pendiente para revisión con conteo físico.
  *   Al retirar parte de un ítem mixto se consumen primero las unidades
- *   históricas y después las trazadas (devolución proporcional exacta).
+ *   históricas y después las trazadas, por lotes (último en entrar, primero en
+ *   salir) con el factor que registró cada descuento (devolucionPorLotes).
  * - Ajustes manuales (entrada, salida, corrección por conteo): bloqueo de la
  *   fila del insumo; la corrección exige el stock que el usuario estaba viendo,
  *   de modo que un formulario antiguo nunca sobrescribe una venta posterior.
@@ -112,39 +113,197 @@ final class Existencias
 
         if ($completo || (bccomp($retiroTrazado, '0', 2) > 0 && bccomp($trazadoAntes, '0', 2) > 0)) {
             $todo = $completo || bccomp($retiroTrazado, $trazadoAntes, 2) >= 0;
-            // Unidades de producto devueltas: no se conocen en una fila parcial
-            $cantidadProducto = $estado === Trazabilidad::PARCIAL ? null : $retiroTrazado;
-            $netos = self::consultaReferencia($referencia)
-                ->select('inventario_id', DB::raw('-SUM(cantidad) as neto'))
-                ->groupBy('inventario_id')
-                ->orderBy('inventario_id')
-                ->get();
+            $movimientos = self::consultaReferencia($referencia)
+                ->orderBy('id')
+                ->get(['id', 'inventario_id', 'cantidad', 'factor', 'cantidad_producto', 'created_at']);
+            $sinDeterminar = '0.00';
 
-            foreach ($netos as $fila) {
-                $neto = (int) $fila->neto;
-                if ($neto <= 0) {
-                    continue;
+            if ($todo) {
+                // Retiro completo: exactamente lo que el libro registra como descontado neto
+                $porInsumo = [];
+                foreach ($movimientos->groupBy('inventario_id')->sortKeys() as $inventarioId => $filas) {
+                    $porInsumo[(int) $inventarioId] = (int) -$filas->sum('cantidad');
                 }
-                $unidades = $todo ? $neto : min($neto, (int) bcdiv(bcmul((string) $neto, $retiroTrazado, 4), $trazadoAntes, 0));
+                $cantidadProducto = $estado === Trazabilidad::PARCIAL ? null : $retiroTrazado;
+            } else {
+                [$porInsumo, $cantidadProducto, $sinDeterminar] = self::devolucionPorLotes($movimientos, $retiroTrazado, $trazadoAntes);
+            }
+
+            foreach ($porInsumo as $inventarioId => $unidades) {
                 if ($unidades <= 0) {
                     continue;
                 }
 
-                $aplicado = DB::table('inventarios')->where('id', $fila->inventario_id)->increment('stock_inicial', $unidades);
+                $aplicado = DB::table('inventarios')->where('id', $inventarioId)->increment('stock_inicial', $unidades);
                 if ($aplicado === 0) {
                     // El insumo ya no existe (eliminado antes de la etapa 04.1): no se inventa stock
                     Conciliaciones::registrar($productoId, $retiroTrazado, $referencia,
-                        $motivo.": el insumo #{$fila->inventario_id} ya no existe; no se pudieron devolver {$unidades} unidades");
+                        $motivo.": el insumo #{$inventarioId} ya no existe; no se pudieron devolver {$unidades} unidades");
 
                     continue;
                 }
-                self::registrar((int) $fila->inventario_id, $productoId, $unidades, 'devolucion', $referencia, $motivo, null, $cantidadProducto);
+                self::registrar((int) $inventarioId, $productoId, $unidades, 'devolucion', $referencia, $motivo, null, $cantidadProducto);
+            }
+
+            if (bccomp($sinDeterminar, '0', 2) > 0) {
+                // Varios lotes del libro sin factor (anteriores a la etapa 04.1): no se inventa cuánto descontó cada uno
+                Conciliaciones::registrar($productoId, $sinDeterminar, $referencia,
+                    $motivo.': los descuentos originales de estas unidades no registraron su factor; no se puede determinar cuánto devolver');
             }
         }
-
         return bcsub($sinTraza, $retiroSinTraza, 2);
     }
 
+    /**
+     * Devolución parcial por lotes, con un criterio fijo y comprobable:
+     *
+     * 1. Lotes: cada descuento del libro (una venta o un aumento de cantidad) es
+     *    un lote con las unidades de producto que cubrió (cantidad_producto) y lo
+     *    que descontó de cada insumo con su factor. Se reconstruyen a partir de
+     *    los movimientos de la referencia (los de un mismo descuento son
+     *    consecutivos, con la misma cantidad de producto y la misma hora). Las
+     *    devoluciones anteriores consumen los lotes más recientes de cada insumo.
+     * 2. Primero se retiran las unidades que nunca descontaron (agregadas cuando
+     *    el producto no tenía insumo o su factor era 0): no hay nada que
+     *    devolver. Igual que con las históricas, nunca se devuelve de más.
+     * 3. Después, los lotes del más reciente al más antiguo (último en entrar,
+     *    primero en salir): de cada lote se devuelve lo que descontaron las
+     *    unidades retiradas con SU factor, no una proporción del total.
+     * 4. Lotes anteriores a la etapa 04.1 (sin factor ni unidades de producto):
+     *    si hay uno solo, cubre las unidades trazadas que no cubren los demás
+     *    lotes (dato del libro, nunca el factor vigente). Si hay varios, no se
+     *    puede saber cuánto descontó cada uno: al llegar a ellos se detiene y lo
+     *    que falte queda "sin determinar" (conciliación).
+     *
+     * @return array{0: array<int,int>, 1: string, 2: string} unidades a devolver
+     *   por insumo, unidades de producto cubiertas por lotes y sin determinar
+     */
+    private static function devolucionPorLotes(\Illuminate\Support\Collection $movimientos, string $retiro, string $trazadoAntes): array
+    {
+        // 1. Reconstrucción de lotes
+        $lotes = [];
+        $abierto = false;
+        foreach ($movimientos as $m) {
+            $insumo = (int) $m->inventario_id;
+            $cantidad = (int) $m->cantidad;
+            if ($cantidad < 0) {
+                $cp = $m->cantidad_producto !== null ? bcadd((string) $m->cantidad_producto, '0', 2) : null;
+                $ultimo = $abierto ? count($lotes) - 1 : -1;
+                $mismo = $ultimo >= 0 && $lotes[$ultimo]['cp'] === $cp
+                    && $lotes[$ultimo]['hora'] === (string) $m->created_at && ! isset($lotes[$ultimo]['u'][$insumo]);
+                if (! $mismo) {
+                    $lotes[] = ['cp' => $cp, 'hora' => (string) $m->created_at, 'u' => [], 'original' => []];
+                    $ultimo = count($lotes) - 1;
+                }
+                $lotes[$ultimo]['u'][$insumo] = -$cantidad;
+                $lotes[$ultimo]['original'][$insumo] = -$cantidad;
+                $abierto = true;
+            } elseif ($cantidad > 0) {
+                $resto = $cantidad;
+                for ($i = count($lotes) - 1; $i >= 0 && $resto > 0; $i--) {
+                    if (! empty($lotes[$i]['u'][$insumo])) {
+                        $toma = min($resto, $lotes[$i]['u'][$insumo]);
+                        $lotes[$i]['u'][$insumo] -= $toma;
+                        $resto -= $toma;
+                    }
+                }
+                $abierto = false;
+            }
+        }
+
+        // Unidades de producto que siguen cubiertas por cada lote
+        $desconocidos = 0;
+        $cubiertoTotal = '0.00';
+        foreach ($lotes as $i => $lote) {
+            if (array_sum($lote['u']) <= 0) {
+                unset($lotes[$i]);
+
+                continue;
+            }
+            if ($lote['cp'] === null) {
+                $desconocidos++;
+
+                continue;
+            }
+            $lotes[$i]['cp_restante'] = self::cpRestante($lote);
+            $cubiertoTotal = bcadd($cubiertoTotal, $lotes[$i]['cp_restante'], 2);
+        }
+        $lotes = array_values($lotes);
+
+        if ($desconocidos === 1) {
+            foreach ($lotes as $i => $lote) {
+                if ($lote['cp'] === null) {
+                    $inferido = bcsub($trazadoAntes, $cubiertoTotal, 2);
+                    $lotes[$i]['cp_restante'] = bccomp($inferido, '0', 2) > 0 ? $inferido : '0.00';
+                    $lotes[$i]['cp'] = 'inferido';
+                    $cubiertoTotal = bcadd($cubiertoTotal, $lotes[$i]['cp_restante'], 2);
+                }
+            }
+            $desconocidos = 0;
+        }
+
+        // 2. Unidades sin descuento: se retiran primero (solo si todos los lotes son conocidos)
+        $pendiente = bcadd($retiro, '0', 2);
+        if ($desconocidos === 0) {
+            $sinDescuento = bcsub($trazadoAntes, $cubiertoTotal, 2);
+            if (bccomp($sinDescuento, '0', 2) > 0) {
+                $pendiente = bccomp($pendiente, $sinDescuento, 2) <= 0 ? '0.00' : bcsub($pendiente, $sinDescuento, 2);
+            }
+        }
+
+        // 3. Lotes, del más reciente al más antiguo
+        $porInsumo = [];
+        $cubierto = '0.00';
+        for ($i = count($lotes) - 1; $i >= 0 && bccomp($pendiente, '0', 2) > 0; $i--) {
+            $lote = $lotes[$i];
+            if ($lote['cp'] === null) {
+                // 4. Varios lotes sin factor: lo que falte queda sin determinar
+                return [$porInsumo, $cubierto, $pendiente];
+            }
+            $disponible = $lote['cp_restante'];
+            if (bccomp($disponible, '0', 2) <= 0) {
+                continue;
+            }
+            $toma = bccomp($pendiente, $disponible, 2) <= 0 ? $pendiente : $disponible;
+            foreach ($lote['u'] as $insumo => $unidades) {
+                $devolver = bccomp($toma, $disponible, 2) === 0
+                    ? $unidades
+                    : min($unidades, (int) bcdiv(bcmul((string) $unidades, $toma, 4), $disponible, 0));
+                if ($devolver > 0) {
+                    $porInsumo[$insumo] = ($porInsumo[$insumo] ?? 0) + $devolver;
+                }
+            }
+            $cubierto = bcadd($cubierto, $toma, 2);
+            $pendiente = bcsub($pendiente, $toma, 2);
+        }
+
+        ksort($porInsumo);
+
+        // Lotes agotados: las unidades restantes no descontaron inventario
+        return [$porInsumo, $cubierto, '0.00'];
+    }
+
+    /**
+     * Unidades de producto que aún cubre un lote conocido: las unidades
+     * restantes de cada insumo divididas por su factor en ese lote (unidades
+     * originales / cantidad de producto del lote); manda el mayor.
+     */
+    private static function cpRestante(array $lote): string
+    {
+        $restante = '0.00';
+        foreach ($lote['u'] as $insumo => $unidades) {
+            $original = $lote['original'][$insumo] ?? 0;
+            if ($original <= 0) {
+                continue;
+            }
+            $valor = bcdiv(bcmul((string) $unidades, $lote['cp'], 4), (string) $original, 2);
+            if (bccomp($valor, $restante, 2) > 0) {
+                $restante = $valor;
+            }
+        }
+
+        return $restante;
+    }
     /**
      * Ajuste manual: entrada de mercancía, salida (merma, consumo interno...) o
      * corrección por conteo físico (fija el stock en $cantidad). Debe llamarse

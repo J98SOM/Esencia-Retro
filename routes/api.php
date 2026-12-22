@@ -131,14 +131,9 @@ Route::middleware('auth:sanctum')->group(function () {
             return response()->json($facturas);
         })->name('api.alquiler.index');
 
-        Route::get('/alquiler/{id}', function ($id) {
-            $factura = Factura::with(['productos', 'metodosPago'])->find($id);
-            if (! $factura) {
-                return response()->json(['message' => 'Factura no encontrada'], 404);
-            }
-
-            return response()->json($factura);
-        })->name('api.alquiler.show');
+        // Solo facturas tipo "evento" (un id POS responde 404), con estado y pagos
+        Route::get('/alquiler/{id}', [AlquilerController::class, 'show'])->whereNumber('id')->name('api.alquiler.show');
+        Route::post('/alquiler/{id}/pagos', [AlquilerController::class, 'registrarPago'])->whereNumber('id')->name('api.alquiler.pagos');
 
         // Use existing controller methods (they already accept JSON payloads and return JSON)
         Route::post('/alquiler', [AlquilerController::class, 'store'])->name('api.alquiler.store');

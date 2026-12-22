@@ -51,6 +51,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Attach product select and dropdown autocomplete handlers
     attachProductHandlers();
+
+    // Alquiler con pagos (o histórico): cantidades, precios y productos bloqueados.
+    // Es solo una ayuda visual: el servidor rechaza esos cambios igualmente.
+    if (document.getElementById('financiero-bloqueado')?.value === '1') {
+        document.querySelectorAll('.item-cant, .item-precio, .product-dropdown').forEach(el => {
+            el.readOnly = true;
+            el.classList.add('readonly-input');
+            el.title = 'No editable: el alquiler tiene pagos registrados';
+        });
+        const selector = document.getElementById('items-count-selector');
+        if (selector) selector.disabled = true;
+    }
 });
 
 /** Attach autocomplete and event handlers to products dropdown */
@@ -388,7 +400,6 @@ function guardarFactura() {
         items: [],
         observaciones: document.getElementById('observaciones')?.value || '',
         total: 0,
-        medio_pago: document.getElementById('medio-pago')?.value || '',
         orden_compra: document.getElementById('orden-compra')?.value || ''
     };
 
@@ -400,7 +411,8 @@ function guardarFactura() {
         const precio = parseFloat(row.querySelector('.item-precio')?.value) || 0;
         if (!desc && cant === 0 && precio === 0) return;
         const pid = row.querySelector('.item-product-id')?.value || null;
-        invoice.items.push({ desc: desc, cant: cant, precio: precio, producto_id: pid });
+        const lineaId = row.querySelector('.item-id')?.value || null;
+        invoice.items.push({ id: lineaId, desc: desc, cant: cant, precio: precio, producto_id: pid });
         invoice.total += cant * precio;
     });
 
@@ -408,6 +420,19 @@ function guardarFactura() {
     const isEditing = (facturaIdEl && facturaIdEl.dataset.editing === '1') || window.ALQUILER_EDITING === true || !!window.ALQUILER_FACTURA_ID;
     if (isEditing) {
         invoice.factura_id = facturaIdEl?.value || window.ALQUILER_FACTURA_ID || null;
+        // Revisión que se está viendo: si otro usuario guardó antes, el servidor responde 409
+        invoice.revision = document.getElementById('factura-revision')?.value || '0';
+    } else {
+        // Clave única de este formulario: un doble clic o reintento no duplica la factura ni el anticipo
+        invoice.idempotency_key = document.getElementById('idempotency-key')?.value || '';
+        const anticipoValor = parseFloat(document.getElementById('anticipo-valor')?.value) || 0;
+        if (anticipoValor > 0) {
+            invoice.anticipo = {
+                metodo: document.getElementById('anticipo-metodo')?.value || 'efectivo',
+                valor: document.getElementById('anticipo-valor')?.value,
+                referencia: document.getElementById('anticipo-referencia')?.value || ''
+            };
+        }
     }
 
     // Validaciones
@@ -421,9 +446,6 @@ function guardarFactura() {
     }
     if (!invoice.cliente || !invoice.cliente.nit || invoice.cliente.nit.trim() === '') {
         errors.push('NIT / Cédula del cliente');
-    }
-    if (!invoice.medio_pago || invoice.medio_pago.trim() === '') {
-        errors.push('Medio de pago');
     }
 
     let validItemCount = 0;
@@ -444,6 +466,9 @@ function guardarFactura() {
     if (validItemCount === 0) {
         errors.push('Agregar al menos un ítem con descripción, cantidad y precio válidos');
     }
+    if (invoice.anticipo && parseFloat(invoice.anticipo.valor) > invoice.total + 0.001) {
+        errors.push('El anticipo no puede superar el total de la factura');
+    }
 
     if (errors.length > 0) {
         alert('Corrige los siguientes campos antes de guardar:\n\n- ' + errors.join('\n- '));
@@ -456,8 +481,11 @@ function guardarFactura() {
     }
 
     const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
-    const url = isEditing ? '/admin/alquiler/update' : '/admin/alquiler/store';
-    
+    const urls = window.ALQUILER_URLS || {};
+    const url = isEditing ? (urls.update || '/admin/alquiler/update') : (urls.store || '/admin/alquiler/store');
+    const botones = document.querySelectorAll('#btn-guardar, #btn-editar');
+    botones.forEach(b => { b.disabled = true; });
+
     fetch(url, {
         method: 'POST',
         headers: {
@@ -468,15 +496,16 @@ function guardarFactura() {
         },
         body: JSON.stringify({ invoice })
     })
-    .then(r => {
+    .then(r => r.json().catch(() => ({})).then(data => {
         if (!r.ok) {
-            return r.json().then(data => { throw new Error(data.message || 'Error guardando factura'); });
+            const detalle = data.errors ? Object.values(data.errors).flat().join(' ') : '';
+            throw new Error(detalle || data.message || 'Error guardando factura');
         }
-        return r.json();
-    })
+        return data;
+    }))
     .then(data => {
         showToast(data.message || 'Factura guardada');
-        const redirectUrl = data.redirect || (!isEditing ? '/admin/alquiler/list' : null);
+        const redirectUrl = data.redirect || (!isEditing ? (urls.list || '/admin/alquiler/list') : null);
         if (redirectUrl) {
             setTimeout(() => { window.location.href = redirectUrl; }, 800);
         }
@@ -484,6 +513,62 @@ function guardarFactura() {
     .catch(err => {
         console.error('Error guardando factura:', err);
         showToast(err.message || 'Error al guardar factura', true);
+        botones.forEach(b => { b.disabled = false; });
+    });
+}
+
+/** Clave de idempotencia de un intento de pago (se conserva al reintentar el mismo pago). */
+let clavePagoPendiente = null;
+function nuevaClave() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') return 'pago-' + window.crypto.randomUUID();
+    return 'pago-' + Date.now() + '-' + Math.random().toString(36).slice(2, 12);
+}
+
+/** Registra un anticipo o abono del alquiler guardado. */
+function registrarPago() {
+    const urls = window.ALQUILER_URLS || {};
+    if (!urls.pagos) return;
+    const metodo = document.getElementById('pago-metodo')?.value || '';
+    const valorTexto = document.getElementById('pago-valor')?.value || '';
+    const referencia = document.getElementById('pago-referencia')?.value || '';
+    const valor = parseFloat(valorTexto);
+    const saldo = parseFloat(document.getElementById('cuenta-saldo')?.dataset.saldo || '0');
+    if (!valor || valor <= 0) { showToast('Indica un valor mayor que cero', true); return; }
+    if (saldo && valor > saldo + 0.001) { showToast('El pago no puede superar el saldo pendiente', true); return; }
+    const etiqueta = document.getElementById('pago-metodo')?.selectedOptions?.[0]?.text || metodo;
+    if (!window.confirm(`¿Registrar un pago de ${formatCOP(valor)} en ${etiqueta}?`)) return;
+
+    // La misma clave se reutiliza si el intento anterior no obtuvo respuesta (reconexión)
+    clavePagoPendiente = clavePagoPendiente || nuevaClave();
+    const boton = document.getElementById('btn-registrar-pago');
+    if (boton) boton.disabled = true;
+    const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
+
+    fetch(urls.pagos, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            'X-CSRF-TOKEN': csrf || '',
+            'Idempotency-Key': clavePagoPendiente
+        },
+        body: JSON.stringify({ pagos: [{ metodo: metodo, valor: valorTexto, referencia: referencia }] })
+    })
+    .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, status: r.status, data })))
+    .then(({ ok, data }) => {
+        if (!ok) {
+            clavePagoPendiente = null; // rechazo definitivo: el siguiente intento es un pago nuevo
+            const detalle = data.errors ? Object.values(data.errors).flat().join(' ') : '';
+            throw new Error(detalle || data.message || 'No se registró el pago');
+        }
+        clavePagoPendiente = null;
+        showToast(data.message || 'Pago registrado');
+        setTimeout(() => window.location.reload(), 700);
+    })
+    .catch(err => {
+        showToast(err.message || 'Error de conexión: vuelve a intentarlo (no se duplicará)', true);
+        if (boton) boton.disabled = false;
     });
 }
 
@@ -496,8 +581,18 @@ function showToast(message, isError){
     setTimeout(() => toast.remove(), 3500);
 }
 
-/** Lanza el diálogo de impresión del navegador */
+/** Imprime la factura GUARDADA (mismo documento y datos que el PDF). */
 function imprimirFactura() {
+    const urls = window.ALQUILER_URLS || {};
+    if (urls.imprimir) {
+        window.open(urls.imprimir + '?autoprint=1', '_blank');
+        return;
+    }
+    showToast('Guarda la factura antes de imprimirla: el documento impreso usa los datos registrados.', true);
+}
+
+/** Impresión del formulario en pantalla (borrador, sin guardar). Ya no se usa desde los botones. */
+function imprimirFormulario() {
     // Prepare printable values: show formatted spans and hide inputs during print
     try{
         const rows = document.querySelectorAll('#items-tabla tr.item-row');
@@ -543,4 +638,5 @@ window.calcularFila = calcularFila;
 window.limpiarFormulario = limpiarFormulario;
 window.guardarFactura = guardarFactura;
 window.imprimirFactura = imprimirFactura;
+window.registrarPago = registrarPago;
 window.editarFactura = function() { guardarFactura(); };

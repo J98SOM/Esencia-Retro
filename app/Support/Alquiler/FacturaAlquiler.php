@@ -3,7 +3,6 @@
 namespace App\Support\Alquiler;
 
 use App\Models\Factura;
-use App\Models\MetodoPago;
 use App\Models\Producto;
 use App\Models\ProductoXFactura;
 use App\Support\Dinero;
@@ -16,16 +15,12 @@ use Illuminate\Validation\ValidationException;
  * - Siempre tipo "evento", con su propio consecutivo (Consecutivos 'evento').
  * - Se conservan los conceptos personalizados (ítems sin producto) y los precios
  *   que fija la administración, pero cantidad y precio se validan y el total se
- *   calcula en el servidor a partir de los ítems (antes se guardaba el total
- *   enviado por el cliente).
- * - Estatus: "pendiente" se respeta (no se asume pagada). Si no se envía, se
- *   mantiene la regla previa del formulario (pagada al registrarse, porque el
- *   formulario exige el medio de pago) - decisión documentada para autorizar.
- * - Pago con un solo medio: si la factura está pagada, el valor es el total del
- *   servidor (antes quedaba NULL); si está pendiente, el valor queda NULL (medio
- *   previsto, aún no recibido). Varios métodos con valores explícitos se
- *   guardan tal cual (anticipos, abonos y saldos requieren confirmación de
- *   negocio antes de imponer reglas).
+ *   calcula en el servidor a partir de los ítems.
+ * - Cada línea conserva su identificador (productosxfactura.id) al editar: ver
+ *   EdicionAlquiler. Las líneas nuevas llegan sin id.
+ * - Estado y pagos (etapa 05.1): el estado se deriva de los pagos registrados
+ *   (CuentaAlquiler, PagosAlquiler). Elegir un método de pago ya no marca la
+ *   factura como pagada ni crea un pago sin valor confirmado.
  * - Los ingresos de alquiler no entran en el arqueo de caja POS.
  */
 final class FacturaAlquiler
@@ -35,7 +30,7 @@ final class FacturaAlquiler
     public const MAX_ITEMS = 200;
 
     /**
-     * @return array{lineas: array<int, array{producto_id:?int, descripcion:?string, cantidad:string, precio_unitario:string}>, total:int}
+     * @return array{lineas: array<int, array{id:?int, producto_id:?int, descripcion:?string, cantidad:string, precio_unitario:string}>, total:int}
      */
     public static function lineas(mixed $items, array $archivadosPermitidos = []): array
     {
@@ -62,6 +57,15 @@ final class FacturaAlquiler
                 continue;
             }
 
+            $lineaId = null;
+            $idEntrada = $item['id'] ?? null;
+            if ($idEntrada !== null && $idEntrada !== '') {
+                if (! is_numeric($idEntrada) || (int) $idEntrada != $idEntrada || (int) $idEntrada <= 0) {
+                    throw ValidationException::withMessages(['items' => "Ítem {$n}: identificador de línea inválido."]);
+                }
+                $lineaId = (int) $idEntrada;
+            }
+
             $productoId = null;
             $pid = $item['producto_id'] ?? null;
             if ($pid !== null && $pid !== '') {
@@ -85,6 +89,7 @@ final class FacturaAlquiler
 
             $total += Dinero::subtotalLinea(Dinero::aDecimal($precioCentavos), $cantidadTexto);
             $lineas[] = [
+                'id' => $lineaId,
                 'producto_id' => $productoId,
                 'descripcion' => $descripcion !== '' ? mb_substr($descripcion, 0, 255) : null,
                 'cantidad' => $cantidadTexto,
@@ -116,75 +121,57 @@ final class FacturaAlquiler
         }
     }
 
-    /** Normaliza el estatus: "pagada" o "pendiente". */
-    public static function estatus(mixed $valor, ?string $actual = null): string
+        /**
+     * El estado de un alquiler depende de los pagos registrados (CuentaAlquiler),
+     * no de una selección del usuario: "pendiente" o vacío se aceptan (sin
+     * efecto); "pagada" se rechaza para que nadie crea haber registrado un cobro.
+     */
+    public static function validarEstatus(mixed $valor): void
     {
-        if ($valor === null || $valor === '') {
-            return $actual ?? 'pagada';
+        if ($valor === null || $valor === '' || strtolower(trim((string) $valor)) === 'pendiente') {
+            return;
         }
         $texto = strtolower(trim((string) $valor));
         if (EstadoFactura::esPagada($texto)) {
-            return 'pagada';
-        }
-        if ($texto === 'pendiente') {
-            return 'pendiente';
+            throw ValidationException::withMessages(['estatus' => 'El estado del alquiler se calcula con los pagos registrados. '
+                .'Registra el anticipo o el abono con su método y valor; no se puede marcar como pagado manualmente.']);
         }
 
-        throw ValidationException::withMessages(['estatus' => 'Estatus inválido: usa "pagada" o "pendiente".']);
+        throw ValidationException::withMessages(['estatus' => 'Estatus inválido.']);
     }
 
-    /**
-     * Métodos de pago a registrar.
-     *
-     * @return array<int, array{metodo:string, valor:?string}>
-     */
-    public static function metodos(array $invoice, string $estatus, int $total): array
+    /** Los pagos ya no se envían con la factura (metodos/medio con valor): se registran individualmente. */
+    public static function rechazarMetodosConValor(array $invoice): void
     {
-        $pagada = EstadoFactura::esPagada($estatus);
-
-        if (! empty($invoice['metodos'])) {
-            if (! is_array($invoice['metodos']) || count($invoice['metodos']) > 10) {
-                throw ValidationException::withMessages(['metodos' => 'Métodos de pago inválidos.']);
-            }
-            $metodos = [];
-            foreach ($invoice['metodos'] as $mp) {
-                $metodo = trim((string) ($mp['metodo'] ?? ''));
-                if ($metodo === '') {
-                    throw ValidationException::withMessages(['metodos' => 'Cada método de pago necesita un nombre.']);
-                }
-                $valor = $mp['valor'] ?? null;
-                $metodos[] = [
-                    'metodo' => mb_substr($metodo, 0, 50),
-                    'valor' => ($valor === null || $valor === '') ? null : Dinero::aDecimal(Dinero::aCentavos($valor, 'metodos')),
-                ];
-            }
-
-            return $metodos;
+        if (array_key_exists('metodos', $invoice) && ! empty($invoice['metodos'])) {
+            throw ValidationException::withMessages(['metodos' => 'Los pagos se registran individualmente (anticipo al crear o abonos '
+                .'desde el alquiler guardado), con método, valor y referencia. No se reemplazan ni se editan con la factura.']);
         }
-
-        $medio = trim((string) ($invoice['medio_pago'] ?? ''));
-        if ($medio === '') {
-            return [];
-        }
-
-        return [['metodo' => mb_substr($medio, 0, 50), 'valor' => $pagada ? Dinero::aDecimal($total) : null]];
     }
 
     /** Crea los ítems (los observers descuentan inventario de los productos). */
     public static function crearItems(Factura $factura, array $lineas): void
     {
         foreach ($lineas as $linea) {
+            unset($linea['id']);
             ProductoXFactura::create($linea + ['factura_id' => $factura->id]);
         }
     }
 
-    public static function crearMetodos(Factura $factura, array $metodos): void
+    /** Fecha del documento: Y-m-d válida. */
+    public static function fecha(mixed $valor, ?string $actual = null): string
     {
-        foreach ($metodos as $metodo) {
-            MetodoPago::create($metodo + ['factura_id' => $factura->id]);
+        if ($valor === null || $valor === '') {
+            return $actual ?? now()->toDateString();
         }
-    }
+        $texto = trim((string) $valor);
+        $fecha = \DateTime::createFromFormat('!Y-m-d', $texto);
+        if (! $fecha || $fecha->format('Y-m-d') !== $texto) {
+            throw ValidationException::withMessages(['fecha' => 'La fecha debe tener el formato AAAA-MM-DD.']);
+        }
 
+        return $texto;
+    }
     private static function decimal(mixed $valor, string $campo): string
     {
         if (is_int($valor)) {

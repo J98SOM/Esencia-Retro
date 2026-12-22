@@ -7,6 +7,7 @@ use App\Models\Factura;
 use App\Models\Mesa;
 use App\Models\MetodoPago;
 use App\Support\AccesoFacturas;
+use App\Support\Alquiler\CuentaAlquiler;
 use App\Support\Notificar;
 use Illuminate\Support\Facades\DB;
 
@@ -22,8 +23,9 @@ use Illuminate\Support\Facades\DB;
  *    devuelve exactamente lo descontado según el libro de movimientos.
  *  - Una factura POS pagada NO se elimina: alteraría el historial, el inventario y
  *    el arqueo de un turno. Requiere un proceso formal de anulación (pendiente).
- *  - Las facturas de alquiler (evento) conservan el comportamiento previo, porque
- *    su anulación forma parte del flujo de alquileres (decisión documentada).
+ *  - Un alquiler (evento) solo se elimina si no tiene pagos registrados ni
+ *    pagos históricos (CuentaAlquiler::bloqueaEliminacion); los demás requieren
+ *    la anulación formal de la etapa 05.4.
  */
 class EliminarFactura
 {
@@ -55,6 +57,16 @@ class EliminarFactura
 
             if ($factura->tipo === 'pos' && AccesoFacturas::estaPagada($factura)) {
                 throw OperacionRechazada::conflicto(AccesoFacturas::MENSAJE_PAGADA);
+            }
+
+            // Alquiler con anticipos, abonos, pago completo o pagos históricos
+            // pendientes de conciliación: no se elimina (anulación formal en la etapa 05.4)
+            if ($factura->tipo === 'evento') {
+                $cuenta = CuentaAlquiler::para($factura);
+                if ($cuenta->bloqueaEliminacion()) {
+                    throw OperacionRechazada::conflicto($cuenta->motivoBloqueo().' No se puede eliminar: las anulaciones y devoluciones '
+                        .'de alquileres requieren el procedimiento formal (etapa 05.4). El documento sigue disponible para consulta y reimpresión.');
+                }
             }
 
             MetodoPago::where('factura_id', $factura->id)->delete();

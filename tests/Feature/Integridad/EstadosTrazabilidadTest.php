@@ -184,9 +184,10 @@ class EstadosTrazabilidadTest extends TestCase
         $this->assertSame(24, $this->stock($ginebra));
         $this->assertSame('completa', $this->fila($itemId)->estado_trazabilidad);
 
-        // Retirar 2 de 4: mitad de lo registrado (3); retirar el resto: lo que queda (3)
+        // Retirar 2 de 4 (etapa 05.1): primero salen las 2 unidades que nunca descontaron
+        // (nada que devolver); retirar el resto devuelve el lote con factor 3 (6)
         $this->cambiar($mesa, $itemId, 2)->assertOk();
-        $this->assertSame(27, $this->stock($ginebra));
+        $this->assertSame(24, $this->stock($ginebra));
         $this->borrar($mesa, $itemId)->assertOk();
         $this->assertSame(30, $this->stock($ginebra));
         $this->assertSame(0, DB::table('conciliaciones_inventario')->count());
@@ -236,9 +237,11 @@ class EstadosTrazabilidadTest extends TestCase
         $this->assertSame('sin_descuento', $this->fila($concepto->id)->estado_trazabilidad);
         $this->assertSame(48, $this->stock($botella));
 
-        // Cada edición reemplaza los ítems: el concepto nunca genera conciliaciones
-        $alquiler('/admin/alquiler/update', ['factura_id' => $id])->assertOk();
-        $alquiler('/admin/alquiler/update', ['factura_id' => $id])->assertOk();
+        // Ediciones sin identificador de línea (cliente antiguo): las líneas se
+        // reemplazan y el concepto nunca genera conciliaciones
+        $revision = fn () => (int) DB::table('facturas')->where('id', $id)->value('revision');
+        $alquiler('/admin/alquiler/update', ['factura_id' => $id, 'revision' => $revision()])->assertOk();
+        $alquiler('/admin/alquiler/update', ['factura_id' => $id, 'revision' => $revision()])->assertOk();
 
         $this->assertSame(0, DB::table('conciliaciones_inventario')->count());
         $this->assertSame(48, $this->stock($botella));
@@ -417,6 +420,7 @@ class EstadosTrazabilidadTest extends TestCase
         $this->clasificar();
         foreach ([1, 2] as $_) {
             $this->postJson('/admin/alquiler/update', ['invoice' => ['factura_id' => $evento->id, 'estatus' => 'pendiente', 'total' => 90000,
+                'revision' => (int) DB::table('facturas')->where('id', $evento->id)->value('revision'),
                 'items' => [['desc' => 'Decoración', 'cant' => 1, 'precio' => 90000, 'producto_id' => null]]]])->assertOk();
         }
         $this->assertSame(1, DB::table('conciliaciones_inventario')->where('factura_id', $evento->id)->count());

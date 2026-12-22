@@ -910,76 +910,14 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         return response()->stream($callback, 200, $headers);
     })->middleware('permiso:reportes.ver')->name('reportes.exportar');
 
-    Route::get('/alquiler', function (Request $request) {
-        $nextStr = \App\Support\Consecutivos::vistaPrevia('evento'); // vista previa; el número real se asigna al guardar
-
-        $factura = null;
-        $items = [];
-        $metodos = [];
-
-        if ($request->query('factura_id')) {
-            $factura = Factura::with(['productos', 'metodosPago'])->find($request->query('factura_id'));
-            if ($factura) {
-                foreach ($factura->productos as $it) {
-                    $items[] = [
-                        'desc' => $it->descripcion ?? ($it->producto?->nombre ?? ''),
-                        'cant' => $it->cantidad,
-                        'precio' => $it->precio_unitario,
-                        'producto_id' => $it->producto_id ?? null,
-                    ];
-                }
-                foreach ($factura->metodosPago as $m) {
-                    $metodos[] = ['metodo' => $m->metodo, 'valor' => $m->valor];
-                }
-            }
-        }
-
-        $products = Producto::activos()->select('id', 'nombre', 'precio')->get();
-
-        return view('admin_alquiler.index', [
-            'nextInvoiceNo' => $nextStr,
-            'factura' => $factura,
-            'items' => $items,
-            'metodos' => $metodos,
-            'products' => $products,
-            'mesa_id' => $request->query('mesa_id'),
-        ]);
-    })->middleware('permiso:alquiler.gestionar')->name('alquiler');
-
-    Route::get('/alquiler/{id}/edit', function ($id) {
-        if (auth()->user()?->rol?->name === 'cocina') {
-            abort(403, 'Acción no autorizada.');
-        }
-        $nextStr = \App\Support\Consecutivos::vistaPrevia('evento'); // vista previa; el número real se asigna al guardar
-
-        $factura = Factura::with(['productos', 'metodosPago'])->find($id);
-        $items = [];
-        $metodos = [];
-        if ($factura) {
-            foreach ($factura->productos as $it) {
-                $items[] = [
-                    'desc' => $it->descripcion ?? ($it->producto?->nombre ?? ''),
-                    'cant' => $it->cantidad,
-                    'precio' => $it->precio_unitario,
-                    'producto_id' => $it->producto_id ?? null,
-                ];
-            }
-            foreach ($factura->metodosPago as $m) {
-                $metodos[] = ['metodo' => $m->metodo, 'valor' => $m->valor];
-            }
-        }
-
-        $products = Producto::activos()->select('id', 'nombre', 'precio')->get();
-
-        return view('admin_alquiler.index', [
-            'nextInvoiceNo' => $nextStr,
-            'factura' => $factura,
-            'items' => $items,
-            'metodos' => $metodos,
-            'products' => $products,
-        ]);
-    })->middleware('permiso:alquiler.gestionar')->name('alquiler.edit');
-
+    // Alquileres (solo facturas tipo "evento"; ver AlquilerController)
+    Route::middleware('permiso:alquiler.gestionar')->group(function () {
+        Route::get('/alquiler', [AlquilerController::class, 'formulario'])->name('alquiler');
+        Route::get('/alquiler/{id}/edit', [AlquilerController::class, 'formulario'])->whereNumber('id')->name('alquiler.edit');
+        Route::get('/alquiler/{id}/imprimir', [AlquilerController::class, 'imprimir'])->whereNumber('id')->name('alquiler.imprimir');
+        Route::get('/alquiler/{id}/pdf', [AlquilerController::class, 'pdf'])->whereNumber('id')->name('alquiler.pdf');
+        Route::post('/alquiler/{id}/pagos', [AlquilerController::class, 'registrarPago'])->whereNumber('id')->name('alquiler.pagos');
+    });
     Route::get('/alquiler/list', function (Request $request) {
         $query = Factura::query();
 
@@ -991,7 +929,12 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             $query->where('tipo', $request->tipo);
         }
         
-        $facturas = $query->orderBy('fecha', 'desc')->orderBy('id', 'desc')->paginate(20);
+        $query->select('facturas.*');
+        if (Gate::allows('alquiler.gestionar')) {
+            // Estado de pago de los alquileres (derivado de los pagos registrados)
+            \App\Support\Alquiler\CuentaAlquiler::conResumen($query);
+        }
+        $facturas = $query->orderBy('fecha', 'desc')->orderBy('id', 'desc')->paginate(20)->withQueryString();
         $mesas = Mesa::orderBy('nombre')->get();
         return view('admin_alquiler_list.index', compact('facturas', 'mesas'));
     })->middleware('permiso:facturas_pos.ver')->name('alquiler.list');

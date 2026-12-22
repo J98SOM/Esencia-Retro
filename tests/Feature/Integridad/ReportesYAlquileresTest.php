@@ -89,7 +89,9 @@ class ReportesYAlquileresTest extends TestCase
         $r->assertViewHas('metodosPago', fn ($m) => $m['efectivo_recibido'] == 200000 && $m['cambio'] == 60000
             && $m['efectivo'] == 140000 && $m['tarjeta'] == 50000 && $m['qr'] == 20000);
         $r->assertViewHas('totalMetodosSum', 210000); // los métodos netos suman el total vendido
-        $r->assertViewHas('alquileres', fn ($a) => $a['cantidad'] === 1 && $a['total'] === 35000000);
+        // Alquiler marcado pagado sin pagos registrados (histórico): registrado, no recibido
+        $r->assertViewHas('alquileres', fn ($a) => $a['registrados']['cantidad'] === 1 && $a['registrados']['total'] === 35000000
+            && $a['recibido']['total'] === 0 && $a['historicos']['cantidad'] === 1);
         $r->assertViewMissing('cancellationRate');
 
         // Dashboard: misma cifra
@@ -262,11 +264,12 @@ class ReportesYAlquileresTest extends TestCase
         $this->assertSame('evento', $factura->tipo);
         $this->assertSame('0001', $factura->numero_orden);
         $this->assertSame(425001.25, (float) $factura->monto_total);
-        $this->assertSame('pagada', $factura->estatus);
-        $this->assertNotNull($factura->pagada_at);
+        // Etapa 05.1: elegir un medio de pago no marca la factura como pagada ni inventa un pago
+        $this->assertSame('pendiente', $factura->estatus);
+        $this->assertNull($factura->pagada_at);
         $this->assertDatabaseHas('productosxfactura', ['factura_id' => $factura->id, 'descripcion' => 'Alquiler salón 4 horas', 'producto_id' => null, 'precio_unitario' => 350000]);
-        // Reproducción R13: el pago ya no queda con valor NULL
-        $this->assertDatabaseHas('metodos_pago', ['factura_id' => $factura->id, 'metodo' => 'transferencia', 'valor' => 425001.25]);
+        $this->assertDatabaseCount('metodos_pago', 0);
+        $this->assertDatabaseCount('pagos_alquiler', 0);
 
         // El siguiente usa el consecutivo propio de alquiler
         $this->alquiler(['items' => [['desc' => 'Decoración', 'cant' => 1, 'precio' => 1000]]])->assertCreated()->assertJson(['numero_orden' => '0002']);
@@ -283,6 +286,7 @@ class ReportesYAlquileresTest extends TestCase
         $this->alquiler(['items' => [['desc' => 'Salón', 'cant' => 1, 'precio' => 10, 'producto_id' => 99999]]])->assertStatus(422);
         $this->alquiler(['items' => []])->assertStatus(422);
         $this->alquiler(['items' => $item, 'estatus' => 'regalada'])->assertStatus(422);
+        $this->alquiler(['items' => $item, 'estatus' => 'pagada'])->assertStatus(422)->assertJsonValidationErrors('estatus');
 
         $this->assertDatabaseCount('facturas', 0);
         $this->assertSame(0, (int) DB::table('secuencias_factura')->where('tipo', 'evento')->value('ultimo'));
@@ -296,15 +300,16 @@ class ReportesYAlquileresTest extends TestCase
 
         $this->assertSame('pendiente', $factura->estatus);
         $this->assertNull($factura->pagada_at);
-        $this->assertDatabaseHas('metodos_pago', ['factura_id' => $factura->id, 'metodo' => 'transferencia', 'valor' => null]);
+        $this->assertDatabaseCount('metodos_pago', 0);
 
-        // Un alquiler pagado tampoco entra en las ventas POS ni en el arqueo
-        $this->alquiler(['items' => [['desc' => 'Salón', 'cant' => 1, 'precio' => 200000]]])->assertCreated();
+        // Alquiler pagado con un anticipo que cubre el total: tampoco entra en las ventas POS ni en el arqueo
+        $this->alquiler(['items' => [['desc' => 'Salón', 'cant' => 1, 'precio' => 200000]], 'idempotency_key' => $this->claveUnica(),
+            'anticipo' => ['metodo' => 'qr', 'valor' => 200000]])->assertCreated()->assertJsonPath('cuenta.estado', 'pagado');
         $this->reporte()->assertViewHas('ventasTotales', 0)
-            ->assertViewHas('alquileres', fn ($a) => $a['cantidad'] === 1 && $a['total'] === 20000000);
+            ->assertViewHas('alquileres', fn ($a) => $a['registrados']['cantidad'] === 2 && $a['registrados']['total'] === 55000000
+                && $a['recibido']['total'] === 20000000 && $a['saldo_pendiente']['total'] === 35000000);
         $this->assertSame(0, Arqueo::calcular($turno->fresh())['total_ventas']);
     }
-
     public function test_alquiler_con_inventario_insuficiente_responde_409_sin_registrar(): void
     {
         $vino = Producto::create(['nombre' => 'Vino', 'precio' => 40000, 'categoria' => 'bebidas']);
@@ -318,9 +323,11 @@ class ReportesYAlquileresTest extends TestCase
         $r = $this->alquiler(['items' => [['desc' => 'Vino', 'cant' => 2, 'precio' => 40000, 'producto_id' => $vino->id]]])->assertCreated();
         $this->assertSame(1, (int) $botellas->fresh()->stock_inicial);
 
-        // Editar reemplaza los ítems: devuelve lo anterior y descuenta lo nuevo
+        // Edición sin identificador de línea (cliente antiguo): reemplaza la línea,
+        // devuelve lo anterior y descuenta lo nuevo
         $this->postJson('/admin/alquiler/update', ['invoice' => [
             'factura_id' => $r->json('factura_id'),
+            'revision' => $r->json('revision'),
             'items' => [['desc' => 'Vino', 'cant' => 3, 'precio' => 40000, 'producto_id' => $vino->id]],
         ]])->assertOk();
         $this->assertSame(0, (int) $botellas->fresh()->stock_inicial);
@@ -333,12 +340,14 @@ class ReportesYAlquileresTest extends TestCase
         $id = $r->json('factura_id');
 
         Sanctum::actingAs($this->admin());
-        $this->putJson("/api/alquiler/{$id}", ['invoice' => ['observaciones' => 'Confirmado', 'estatus' => 'pagada', 'total' => 1]])->assertOk();
+        $this->putJson("/api/alquiler/{$id}", ['invoice' => ['observaciones' => 'Confirmado', 'total' => 1, 'revision' => 0]])->assertOk();
+        // Etapa 05.1: el estado no se elige; marcarlo pagado se rechaza
+        $this->putJson("/api/alquiler/{$id}", ['invoice' => ['estatus' => 'pagada', 'revision' => 1]])->assertStatus(422);
 
         $factura = Factura::findOrFail($id);
         $this->assertSame(350000.0, (float) $factura->monto_total, 'Sin ítems no se acepta un total arbitrario');
-        $this->assertSame('pagada', $factura->estatus);
-        $this->assertNotNull($factura->pagada_at);
+        $this->assertSame('pendiente', $factura->estatus);
+        $this->assertNull($factura->pagada_at);
         $this->assertSame(1, ProductoXFactura::where('factura_id', $id)->count());
         $this->assertSame('Confirmado', $factura->observaciones);
     }

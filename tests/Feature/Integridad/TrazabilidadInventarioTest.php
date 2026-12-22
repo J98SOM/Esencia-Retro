@@ -121,10 +121,12 @@ class TrazabilidadInventarioTest extends TestCase
         $this->assertSame(39, $this->stock($b));
         $itemId = ProductoXFactura::where('producto_id', $p->id)->value('id');
 
-        // Retirar 2 de 4: mitad exacta de lo descontado por insumo (A 9 -> 4, B 1 -> 0)
+        // Retirar 2 de 4 por lotes (etapa 05.1, último en entrar, primero en salir):
+        // el lote más reciente (1 ud. que solo descontó B: 1) y el anterior (1 ud. con
+        // factor 5 en A: 5). Antes se devolvía una proporción (A 4.5 -> 4, B 0.5 -> 0).
         $this->cambiar($mesa, $itemId, 2)->assertOk();
-        $this->assertSame(95, $this->stock($a));
-        $this->assertSame(39, $this->stock($b));
+        $this->assertSame(96, $this->stock($a));
+        $this->assertSame(40, $this->stock($b));
 
         // Retirar el resto: todo lo que queda descontado, nada más
         $this->borrar($mesa, $itemId)->assertOk();

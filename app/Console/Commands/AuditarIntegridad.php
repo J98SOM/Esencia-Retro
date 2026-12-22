@@ -33,8 +33,10 @@ class AuditarIntegridad extends Command
             ->whereNotExists(fn ($q) => $q->from('metodos_pago')->whereColumn('metodos_pago.factura_id', 'facturas.id'))
             ->pluck('id');
 
+        // Alquileres con pagos individuales (etapa 05.1): se revisan con pagos_alquiler (hallazgos de alquileres)
         $hallazgos['Pagadas: pagos - cambio distinto del total'] = DB::table('facturas')
             ->whereIn($pagada, EstadoFactura::PAGADA)
+            ->whereNotExists(fn ($q) => $q->from('pagos_alquiler')->whereColumn('pagos_alquiler.factura_id', 'facturas.id'))
             ->join('metodos_pago', 'metodos_pago.factura_id', '=', 'facturas.id')
             ->groupBy('facturas.id', 'facturas.monto_total', 'facturas.cambio')
             ->havingRaw('ROUND(COALESCE(SUM(metodos_pago.valor), 0) - COALESCE(facturas.cambio, 0), 2) <> ROUND(facturas.monto_total, 2)')
@@ -147,6 +149,28 @@ class AuditarIntegridad extends Command
             ->join('productos', 'productos.id', '=', 'productosxfactura.producto_id')
             ->whereNotNull('productos.archivado_at')->whereNotIn($pagada, EstadoFactura::PAGADA)
             ->pluck('facturas.id');
+
+        // Alquileres (etapa 05.1): estado derivado de los pagos individuales
+        $alquileres = \App\Support\Alquiler\CuentaAlquiler::conResumen(
+            DB::table('facturas')->where('facturas.tipo', 'evento')
+                ->select('facturas.id', 'facturas.monto_total', 'facturas.estatus', 'facturas.pagada_at', 'facturas.cobrado_por')
+        )->get()->map(fn ($f) => [$f->id, \App\Support\Alquiler\CuentaAlquiler::desdeFila($f)]);
+        $hallazgos['Alquileres pagados sin pagos individuales registrados (histórico)'] = $alquileres
+            ->filter(fn ($a) => $a[1]->estado === \App\Support\Alquiler\CuentaAlquiler::HISTORICO_PAGADO)->map(fn ($a) => $a[0]);
+        $hallazgos['Alquileres con valores de pago históricos sin confirmar'] = $alquileres
+            ->filter(fn ($a) => $a[1]->estado === \App\Support\Alquiler\CuentaAlquiler::HISTORICO_INDETERMINADO)->map(fn ($a) => $a[0]);
+        $hallazgos['Alquileres con pagos que superan el total'] = $alquileres
+            ->filter(fn ($a) => $a[1]->pagos > 0 && $a[1]->pagado > $a[1]->total)->map(fn ($a) => $a[0]);
+        $hallazgos['Alquileres cuyo estatus no coincide con sus pagos registrados'] = $alquileres
+            ->filter(fn ($a) => $a[1]->pagos > 0)
+            ->filter(function ($a) {
+                $estatus = DB::table('facturas')->where('id', $a[0])->value('estatus');
+
+                return EstadoFactura::esPagada($estatus) !== ($a[1]->estado === \App\Support\Alquiler\CuentaAlquiler::PAGADO);
+            })->map(fn ($a) => $a[0]);
+        $hallazgos['Pagos de alquiler asociados a facturas que no son de alquiler'] = DB::table('pagos_alquiler')
+            ->join('facturas', 'facturas.id', '=', 'pagos_alquiler.factura_id')
+            ->where('facturas.tipo', '!=', 'evento')->pluck('facturas.id');
 
         $this->info('Auditoría de integridad (solo lectura) sobre la base "'.DB::connection()->getDatabaseName().'"');
         $filas = [];

@@ -3,6 +3,8 @@
 namespace App\Support\Reportes;
 
 use App\Models\AperturaCaja;
+use App\Support\Alquiler\CuentaAlquiler;
+use App\Support\Alquiler\PagosAlquiler;
 use App\Support\Caja\MetodosPago;
 use App\Support\Dinero;
 use App\Support\EstadoFactura;
@@ -20,7 +22,8 @@ use Throwable;
  *
  * Reglas (etapa 04):
  *  - Ventas POS = facturas tipo "pos" pagadas. Los alquileres (eventos) se
- *    informan aparte y no se mezclan con las cifras POS ni con el arqueo.
+ *    informan aparte (alquileres(): registrado, recibido por fecha real de
+ *    pago, saldo e históricos) y no se mezclan con POS ni con el arqueo.
  *  - Fecha de referencia = fecha de cobro (pagada_at). Para facturas históricas
  *    sin fecha de cobro registrada se usa la fecha de creación y, si tampoco
  *    existe, la fecha del pedido (sin hora). El origen de la fecha se informa en
@@ -196,15 +199,74 @@ final class ReporteVentas
         ];
     }
 
-    /** Alquileres pagados en el mismo filtro (informativo, separado de POS). */
+    /**
+     * Alquileres (aparte de POS y del arqueo), en centavos (etapa 05.1):
+     *  - registrados: facturas de alquiler registradas en el periodo (fecha de
+     *    registro) y su valor total facturado, pagado o no.
+     *  - recibido: dinero efectivamente recibido en el periodo según la fecha
+     *    real de cada pago (pagos_alquiler.recibido_at). Anticipos y abonos son
+     *    registros distintos: cada peso se cuenta una sola vez.
+     *  - saldo_pendiente: saldo actual de los alquileres registrados en el
+     *    periodo que siguen pendientes o parcialmente pagados.
+     *  - historicos: alquileres registrados en el periodo con información de
+     *    pago histórica (marcados pagados sin pagos registrados, o con valores
+     *    sin confirmar). Su importe NO se suma como dinero recibido.
+     *  - pagos: detalle de los pagos recibidos en el periodo.
+     * El filtro por turno de caja no aplica a los alquileres.
+     */
     public function alquileres(): array
     {
+        $vacio = ['cantidad' => 0, 'total' => 0];
         if ($this->turno) {
-            return ['total' => 0, 'cantidad' => 0, 'aplica' => false];
+            return ['aplica' => false, 'registrados' => $vacio, 'recibido' => $vacio, 'saldo_pendiente' => $vacio, 'historicos' => $vacio, 'pagos' => collect()];
         }
-        $fila = $this->facturas('evento')->selectRaw('COALESCE(SUM(facturas.monto_total), 0) as total, COUNT(*) as cantidad')->first();
+        $desde = $this->desde->format('Y-m-d H:i:s');
+        $hasta = $this->hasta->format('Y-m-d H:i:s');
 
-        return ['total' => Dinero::desdeBaseDeDatos($fila->total), 'cantidad' => (int) $fila->cantidad, 'aplica' => true];
+        $facturas = CuentaAlquiler::conResumen(
+            DB::table('facturas')->where('facturas.tipo', 'evento')
+                ->select('facturas.id', 'facturas.monto_total', 'facturas.estatus', 'facturas.pagada_at', 'facturas.cobrado_por')
+                ->whereBetween(DB::raw('COALESCE(facturas.created_at, CAST(facturas.fecha AS DATETIME))'), [$desde, $hasta])
+        )->get();
+
+        $registrados = $saldo = $historicos = $vacio;
+        foreach ($facturas as $fila) {
+            $cuenta = CuentaAlquiler::desdeFila($fila);
+            $registrados['cantidad']++;
+            $registrados['total'] += $cuenta->total;
+            if ($cuenta->esHistorico()) {
+                $historicos['cantidad']++;
+                $historicos['total'] += $cuenta->total;
+            } elseif ($cuenta->saldo() > 0) {
+                $saldo['cantidad']++;
+                $saldo['total'] += $cuenta->saldo();
+            }
+        }
+
+        $pagos = DB::table('pagos_alquiler')
+            ->join('facturas', 'facturas.id', '=', 'pagos_alquiler.factura_id')
+            ->leftJoin('users', 'users.id', '=', 'pagos_alquiler.user_id')
+            ->where('facturas.tipo', 'evento')
+            ->whereBetween('pagos_alquiler.recibido_at', [$desde, $hasta])
+            ->orderBy('pagos_alquiler.recibido_at')->orderBy('pagos_alquiler.id')
+            ->get(['pagos_alquiler.id', 'pagos_alquiler.factura_id', 'facturas.numero_orden', 'facturas.persona', 'pagos_alquiler.metodo',
+                'pagos_alquiler.valor', 'pagos_alquiler.recibido_at', 'pagos_alquiler.referencia', 'users.name as usuario'])
+            ->map(function ($p) {
+                $p->valor = Dinero::desdeBaseDeDatos($p->valor);
+                $p->metodo_etiqueta = PagosAlquiler::METODOS[$p->metodo] ?? $p->metodo;
+                $p->usuario ??= self::NO_DISPONIBLE;
+
+                return $p;
+            });
+
+        return [
+            'aplica' => true,
+            'registrados' => $registrados,
+            'recibido' => ['cantidad' => $pagos->count(), 'total' => (int) $pagos->sum('valor')],
+            'saldo_pendiente' => $saldo,
+            'historicos' => $historicos,
+            'pagos' => $pagos,
+        ];
     }
 
     /** Productos vendidos (POS) con cantidad e ingreso en centavos. */

@@ -14,7 +14,7 @@ class Factura extends Model
     protected $fillable = [
         'tipo', 'numero_orden', 'fecha', 'persona', 'nit', 'direccion', 'telefono', 'ciudad',
         'orden_compra', 'observaciones', 'mesa_id', 'estatus', 'monto_total', 'cambio',
-        'apertura_caja_id', 'pagada_at', 'creado_por', 'cobrado_por',
+        'apertura_caja_id', 'pagada_at', 'creado_por', 'cobrado_por', 'revision',
     ];
 
     protected $casts = [
@@ -61,6 +61,12 @@ class Factura extends Model
     public function metodosPago()
     {
         return $this->hasMany(MetodoPago::class, 'factura_id');
+    }
+
+    /** Pagos individuales de un alquiler (anticipos y abonos), en orden de recepción. */
+    public function pagosAlquiler()
+    {
+        return $this->hasMany(PagoAlquiler::class, 'factura_id')->orderBy('recibido_at')->orderBy('id');
     }
 
     public function mesa()

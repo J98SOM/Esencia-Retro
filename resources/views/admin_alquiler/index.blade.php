@@ -47,6 +47,10 @@
 
         {{-- Hidden input to indicate editing and carry factura id (if any) --}}
         <input type="hidden" id="factura-id" data-editing="{{ isset($factura) && $factura->id ? '1' : '0' }}" value="{{ $factura->id ?? '' }}">
+        {{-- Revisión que se está viendo: el servidor rechaza el guardado si otro usuario la cambió --}}
+        <input type="hidden" id="factura-revision" value="{{ $factura->revision ?? 0 }}">
+        <input type="hidden" id="idempotency-key" value="{{ $idempotencyKey }}">
+        <input type="hidden" id="financiero-bloqueado" value="{{ ($cuenta?->bloqueaCambiosFinancieros()) ? '1' : '0' }}">
 
         {{-- Empresa Header --}}
         <div class="grid grid-cols-1 md:grid-cols-2 gap-0 border-b border-white/10">
@@ -172,9 +176,8 @@
                         $brutoVal = ($cantVal && $precioVal) ? ($cantVal * $precioVal) : 0;
                         $brutoFormatted = $brutoVal > 0 ? '$' . number_format($brutoVal, 0, ',', '.') : '$0';
                         $selectedProductName = '';
-                        if (isset($it) && !empty($it['producto_id']) && isset($products)) {
-                            $found = $products->firstWhere('id', $it['producto_id']);
-                            $selectedProductName = $found?->nombre ?? '';
+                        if (isset($it) && !empty($it['producto_id'])) {
+                            $selectedProductName = $it['producto_nombre'] ?? (isset($products) ? ($products->firstWhere('id', $it['producto_id'])?->nombre ?? '') : '');
                         }
                     @endphp
                     <tr class="border-b border-white/5 hover:bg-white/[0.02] transition-colors item-row"
@@ -194,6 +197,8 @@
                                        placeholder="{{ $i === 1 ? 'Ej: Alquiler de terraza + sonido' : '' }}"
                                        value="{{ $descVal }}">
                                 <input type="hidden" class="item-product-id" name="producto_id_{{ $i }}" value="{{ $it['producto_id'] ?? '' }}">
+                                {{-- Identificador persistente de la línea (vacío en líneas nuevas) --}}
+                                <input type="hidden" class="item-id" name="item_id_{{ $i }}" value="{{ $it['id'] ?? '' }}">
                             </div>
                         </td>
 
@@ -265,32 +270,132 @@
             </div>
         </div>
 
-        {{-- ── Pago ─────────────────────────────────────────────── --}}
-        <div class="grid grid-cols-1 md:grid-cols-2 border-t border-white/10">
-            <div class="p-5 space-y-3 border-b md:border-b-0 md:border-r border-white/10">
-                @php $selectedMedio = $metodos[0]['metodo'] ?? ($factura && isset($factura->metodo) ? $factura->metodo : null); @endphp
-                <div class="flex items-center gap-3">
-                    <label class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant w-28 shrink-0">
-                        Medio de pago:
-                    </label>
-                    <select id="medio-pago" name="medio_pago"
-                            class="flex-1 bg-surface-container-highest border border-white/10 rounded-lg
-                                   px-3 py-2 text-primary text-xs font-bold focus:outline-none focus:border-primary transition-all">
-                        <option value="efectivo" {{ ($selectedMedio === 'efectivo' || !$selectedMedio) ? 'selected' : '' }}>Efectivo</option>
-                        <option value="transferencia" {{ ($selectedMedio === 'transferencia') ? 'selected' : '' }}>Transferencia</option>
-                        <option value="tarjeta" {{ ($selectedMedio === 'tarjeta') ? 'selected' : '' }}>Tarjeta</option>
-                        <option value="mixto" {{ ($selectedMedio === 'mixto') ? 'selected' : '' }}>Mixto</option>
-                    </select>
+        {{-- ── Pagos (etapa 05.1): el estado depende de los pagos registrados ── --}}
+        @if(isset($factura) && $factura)
+            @php $res = $cuenta->resumen(); @endphp
+            <div class="border-t border-white/10 p-5 no-print" id="panel-pagos">
+                <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    <div class="flex items-center gap-3">
+                        <span class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant">Estado</span>
+                        <span id="estado-alquiler" class="px-3 py-1 rounded-lg text-xs font-black uppercase tracking-widest
+                            {{ in_array($cuenta->estado, ['pagado', 'historico_pagado']) ? 'bg-emerald-500/15 text-emerald-300' : ($cuenta->estado === 'parcial' ? 'bg-amber-500/15 text-amber-300' : ($cuenta->estado === 'historico_indeterminado' ? 'bg-slate-500/20 text-slate-200' : 'bg-red-500/15 text-red-300')) }}">{{ $cuenta->etiqueta() }}</span>
+                    </div>
+                    <div class="flex gap-2">
+                        <a href="{{ route('admin.alquiler.pdf', $factura->id) }}" class="flex items-center gap-2 px-4 py-2 rounded-xl border border-white/10 text-slate-300 hover:bg-white/5 hover:text-white transition-all text-xs font-bold uppercase tracking-widest">
+                            <span class="material-symbols-outlined text-sm">picture_as_pdf</span> Descargar PDF
+                        </a>
+                    </div>
                 </div>
-            </div>
-            <div class="p-5 flex justify-end items-center">
-                <div class="text-[12px] text-on-surface-variant">
-                    <strong class="uppercase mr-2">Medio de pago seleccionado:</strong>
-                    <span id="display-medio-pago" class="font-black text-primary">{{ strtoupper($selectedMedio ?? 'EFECTIVO') }}</span>
+                @if($cuenta->aviso)
+                    <div class="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs" role="note">{{ $cuenta->aviso }}</div>
+                @endif
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
+                    <div class="p-3 rounded-xl bg-surface-container-highest border border-white/5">
+                        <p class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant">Total</p>
+                        <p class="text-lg font-black text-white" id="cuenta-total">{{ \App\Support\Dinero::formato($cuenta->total) }}</p>
+                    </div>
+                    <div class="p-3 rounded-xl bg-surface-container-highest border border-white/5">
+                        <p class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant">Pagado</p>
+                        <p class="text-lg font-black text-emerald-300" id="cuenta-pagado">{{ \App\Support\Dinero::formato($cuenta->pagado) }}</p>
+                    </div>
+                    <div class="p-3 rounded-xl bg-surface-container-highest border border-white/5">
+                        <p class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant">Saldo pendiente</p>
+                        <p class="text-lg font-black text-primary" id="cuenta-saldo" data-saldo="{{ $res['saldo'] ?? '' }}">{{ $cuenta->saldo() === null ? 'No determinable' : \App\Support\Dinero::formato($cuenta->saldo()) }}</p>
+                    </div>
                 </div>
-            </div>
-        </div>
 
+                {{-- Historial de pagos --}}
+                <p class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant mb-2">Historial de pagos</p>
+                @if($factura->pagosAlquiler->count())
+                    <div class="overflow-x-auto mb-4">
+                        <table class="w-full text-xs">
+                            <thead>
+                                <tr class="border-b border-white/10 text-[10px] uppercase tracking-widest text-on-surface-variant">
+                                    <th class="py-2 px-2 text-left">Fecha y hora</th><th class="py-2 px-2 text-left">Método</th>
+                                    <th class="py-2 px-2 text-left">Recibido por</th><th class="py-2 px-2 text-left">Referencia</th><th class="py-2 px-2 text-right">Valor</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-white/5 text-slate-300">
+                                @foreach($factura->pagosAlquiler as $pago)
+                                    <tr>
+                                        <td class="py-2 px-2">{{ $pago->recibido_at?->format('d/m/Y H:i') }}</td>
+                                        <td class="py-2 px-2">{{ $metodosPago[$pago->metodo] ?? $pago->metodo }}</td>
+                                        <td class="py-2 px-2">{{ $pago->usuario?->name ?? 'No disponible' }}</td>
+                                        <td class="py-2 px-2">{{ $pago->referencia ?: '—' }}</td>
+                                        <td class="py-2 px-2 text-right text-white font-semibold">{{ \App\Support\Dinero::formato(\App\Support\Dinero::desdeBaseDeDatos($pago->valor)) }}</td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @else
+                    <p class="text-xs text-slate-400 mb-4">No hay pagos registrados.</p>
+                @endif
+                @if($factura->metodosPago->count())
+                    <p class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant mb-1">Medios registrados antes del registro individual de pagos (informativo)</p>
+                    <ul class="text-xs text-slate-400 mb-4">
+                        @foreach($factura->metodosPago as $m)
+                            <li>{{ $m->metodo ?: 'Sin método' }}: {{ $m->valor === null ? 'sin valor registrado' : \App\Support\Dinero::formato(\App\Support\Dinero::desdeBaseDeDatos($m->valor)) }}</li>
+                        @endforeach
+                    </ul>
+                @endif
+
+                {{-- Registrar abono --}}
+                @if($cuenta->aceptaPagos())
+                    <div class="p-4 rounded-xl border border-primary/20 bg-primary/5">
+                        <p class="text-[10px] font-black uppercase tracking-widest text-primary mb-3">Registrar {{ $cuenta->pagado > 0 ? 'abono' : 'anticipo o pago' }}</p>
+                        <div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+                            <label class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant">Método
+                                <select id="pago-metodo" class="mt-1 w-full bg-surface-container-highest border border-white/10 rounded-lg px-3 py-2 text-primary text-xs font-bold">
+                                    @foreach($metodosPago as $clave => $etiqueta)
+                                        <option value="{{ $clave }}">{{ $etiqueta }}</option>
+                                    @endforeach
+                                </select>
+                            </label>
+                            <label class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant">Valor
+                                <input type="number" id="pago-valor" min="0.01" step="0.01" max="{{ $res['saldo'] }}" placeholder="{{ $res['saldo'] }}"
+                                       class="mt-1 w-full bg-surface-container-highest border border-white/10 rounded-lg px-3 py-2 text-white text-sm">
+                            </label>
+                            <label class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant">Referencia (opcional)
+                                <input type="text" id="pago-referencia" maxlength="255" placeholder="Comprobante, observación..."
+                                       class="mt-1 w-full bg-surface-container-highest border border-white/10 rounded-lg px-3 py-2 text-white text-sm">
+                            </label>
+                            <button type="button" id="btn-registrar-pago" onclick="registrarPago()"
+                                    class="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-black uppercase tracking-widest hover:scale-95 transition-all">
+                                <span class="material-symbols-outlined text-base">payments</span> Registrar pago
+                            </button>
+                        </div>
+                        <p class="text-[11px] text-slate-400 mt-2">Se registra con la fecha y hora actual y tu usuario. No puede superar el saldo pendiente. Para un pago mixto, registra un pago por cada método.</p>
+                    </div>
+                @endif
+                @if($cuenta->bloqueaCambiosFinancieros())
+                    <p class="text-[11px] text-amber-300 mt-3">{{ $cuenta->motivoBloqueo() }} Las cantidades, precios y productos no se pueden modificar (corrección formal en la etapa 05.4); sí los datos del cliente, descripciones y observaciones.</p>
+                @endif
+            </div>
+        @else
+            {{-- Anticipo opcional al crear: sin anticipo el alquiler queda Pendiente --}}
+            <div class="border-t border-white/10 p-5 no-print" id="panel-anticipo">
+                <p class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant mb-3">Anticipo (opcional)</p>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <label class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant">Método
+                        <select id="anticipo-metodo" class="mt-1 w-full bg-surface-container-highest border border-white/10 rounded-lg px-3 py-2 text-primary text-xs font-bold">
+                            @foreach($metodosPago as $clave => $etiqueta)
+                                <option value="{{ $clave }}">{{ $etiqueta }}</option>
+                            @endforeach
+                        </select>
+                    </label>
+                    <label class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant">Valor recibido
+                        <input type="number" id="anticipo-valor" min="0" step="0.01" placeholder="0"
+                               class="mt-1 w-full bg-surface-container-highest border border-white/10 rounded-lg px-3 py-2 text-white text-sm">
+                    </label>
+                    <label class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant">Referencia (opcional)
+                        <input type="text" id="anticipo-referencia" maxlength="255"
+                               class="mt-1 w-full bg-surface-container-highest border border-white/10 rounded-lg px-3 py-2 text-white text-sm">
+                    </label>
+                </div>
+                <p class="text-[11px] text-slate-400 mt-2">El estado se calcula con los pagos: sin anticipo queda <strong>Pendiente</strong>; con anticipo, <strong>Parcialmente pagado</strong> o <strong>Pagado</strong> si cubre el total.</p>
+            </div>
+        @endif
         {{-- ── Observaciones ────────────────────────────────────── --}}
         <div class="border-t border-white/10 p-5">
             <label class="text-[10px] font-black uppercase tracking-widest text-on-surface-variant block mb-2">
@@ -335,6 +440,12 @@
                     <span class="material-symbols-outlined text-base">save</span> Guardar
                 </button>
             @endif
+            @if(isset($factura) && $factura)
+                <a href="{{ route('admin.alquiler.pdf', $factura->id) }}"
+                   class="flex items-center gap-2 px-5 py-3 rounded-xl border border-white/10 text-slate-300 hover:bg-white/5 hover:text-white transition-all text-xs font-black uppercase tracking-widest">
+                    <span class="material-symbols-outlined text-base">picture_as_pdf</span> PDF
+                </a>
+            @endif
             <button type="button" onclick="imprimirFactura()"
                     class="flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-br from-primary to-primary-container
                            text-on-primary-container font-black uppercase tracking-widest text-xs
@@ -351,6 +462,17 @@
 {{-- JS dedicado a esta vista --}}
 @push('scripts')
     @vite('resources/js/alquiler.js')
+    <script>
+        window.ALQUILER_URLS = {
+            store: @json(route('admin.alquiler.store')),
+            update: @json(route('admin.alquiler.update')),
+            list: @json(route('admin.alquiler.list')),
+            @if(isset($factura) && $factura)
+            pagos: @json(route('admin.alquiler.pagos', $factura->id)),
+            imprimir: @json(route('admin.alquiler.imprimir', $factura->id)),
+            @endif
+        };
+    </script>
     @if(isset($factura) && $factura)
         <script>
             window.ALQUILER_EDITING = true;

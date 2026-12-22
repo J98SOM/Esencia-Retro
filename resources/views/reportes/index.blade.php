@@ -91,7 +91,7 @@
             </p>
             <h3 class="text-3xl font-black text-white relative z-10">${{ number_format($ventasTotales, 2, '.', ',') }}</h3>
             @if($alquileres['aplica'])
-                <p class="text-[11px] text-slate-400 mt-2 relative z-10">Alquileres pagados (aparte): {{ $alquileres['cantidad'] }} · ${{ number_format($alquileres['total'] / 100, 2, '.', ',') }}</p>
+                <p class="text-[11px] text-slate-400 mt-2 relative z-10">Alquileres: dinero recibido aparte, ver la sección Alquileres.</p>
             @endif
         </div>
 
@@ -131,6 +131,66 @@
             <h3 class="text-3xl font-black text-white relative z-10">{{ intval($productosVendidos) }}</h3>
         </div>
     </section>
+
+    {{-- Alquileres: separados de POS y del arqueo (etapa 05.1) --}}
+    @if($alquileres['aplica'])
+    <section class="bg-surface-container-low border border-white/5 rounded-xl p-6 mb-10" aria-labelledby="titulo-alquileres">
+        <div class="flex items-center gap-3 mb-4">
+            <span class="material-symbols-outlined text-primary">celebration</span>
+            <h3 id="titulo-alquileres" class="text-lg font-black text-white">Alquileres ({{ $etiquetaFiltro }})</h3>
+            <span class="text-[11px] text-slate-400">Separados de las ventas POS y de los cierres de caja.</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+            <div class="p-4 rounded-lg bg-surface-container-high border border-white/5">
+                <p class="text-[10px] font-bold uppercase tracking-widest text-on-surface-variant">Valor registrado</p>
+                <p class="text-xl font-black text-white">${{ number_format($alquileres['registrados']['total'] / 100, 2, '.', ',') }}</p>
+                <p class="text-[11px] text-slate-400">{{ $alquileres['registrados']['cantidad'] }} alquiler(es) registrados en el periodo</p>
+            </div>
+            <div class="p-4 rounded-lg bg-surface-container-high border border-emerald-500/20">
+                <p class="text-[10px] font-bold uppercase tracking-widest text-emerald-300">Dinero recibido</p>
+                <p class="text-xl font-black text-emerald-300">${{ number_format($alquileres['recibido']['total'] / 100, 2, '.', ',') }}</p>
+                <p class="text-[11px] text-slate-400">{{ $alquileres['recibido']['cantidad'] }} pago(s) por su fecha real de recepción</p>
+            </div>
+            <div class="p-4 rounded-lg bg-surface-container-high border border-amber-500/20">
+                <p class="text-[10px] font-bold uppercase tracking-widest text-amber-300">Saldo pendiente</p>
+                <p class="text-xl font-black text-amber-300">${{ number_format($alquileres['saldo_pendiente']['total'] / 100, 2, '.', ',') }}</p>
+                <p class="text-[11px] text-slate-400">{{ $alquileres['saldo_pendiente']['cantidad'] }} alquiler(es) del periodo con saldo</p>
+            </div>
+            <div class="p-4 rounded-lg bg-surface-container-high border border-white/10">
+                <p class="text-[10px] font-bold uppercase tracking-widest text-on-surface-variant">Datos históricos indeterminados</p>
+                <p class="text-xl font-black text-white">{{ $alquileres['historicos']['cantidad'] }}</p>
+                <p class="text-[11px] text-slate-400">Valor ${{ number_format($alquileres['historicos']['total'] / 100, 2, '.', ',') }} sin pagos individuales registrados (no se suma como recibido)</p>
+            </div>
+        </div>
+        @if($alquileres['pagos']->count())
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead>
+                        <tr class="border-b border-white/10 text-[10px] uppercase tracking-widest text-on-surface-variant">
+                            <th class="p-2">Fecha y hora del pago</th><th class="p-2">Alquiler</th><th class="p-2">Cliente</th>
+                            <th class="p-2">Método</th><th class="p-2">Recibido por</th><th class="p-2">Referencia</th><th class="p-2 text-right">Valor</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-white/5 text-slate-300">
+                        @foreach($alquileres['pagos'] as $p)
+                            <tr>
+                                <td class="p-2">{{ \Carbon\Carbon::parse($p->recibido_at)->format('d/m/Y H:i') }}</td>
+                                <td class="p-2">{{ $p->numero_orden }}</td>
+                                <td class="p-2">{{ $p->persona }}</td>
+                                <td class="p-2">{{ $p->metodo_etiqueta }}</td>
+                                <td class="p-2">{{ $p->usuario }}</td>
+                                <td class="p-2">{{ $p->referencia ?: '—' }}</td>
+                                <td class="p-2 text-right text-white font-semibold">${{ number_format($p->valor / 100, 2, '.', ',') }}</td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        @else
+            <p class="text-xs text-slate-400">No se recibieron pagos de alquiler en este periodo.</p>
+        @endif
+    </section>
+    @endif
 
     <!-- Mid Section: Operations & Payments -->
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-10">
