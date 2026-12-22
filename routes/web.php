@@ -1018,9 +1018,16 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         return view('cocina.index', compact('orders'));
     })->middleware('permiso:cocina.gestionar')->name('cocina');
 
+    /*
+     * Estado de preparación de un ítem (cocina). Atómico y con el mismo orden de
+     * bloqueos que ventas y cobros: mesa -> factura -> ítem. Si la factura se cobró
+     * (o el ítem desapareció) mientras la cocina actualizaba, se rechaza sin cambios:
+     * una actualización tardía nunca modifica un pedido ya cobrado. La notificación
+     * en tiempo real se envía después del commit.
+     */
     Route::post('/cocina/item/{id}/status', function (Request $request, $id) {
         $pxf = App\Models\ProductoXFactura::findOrFail($id);
-        $request->validate([
+        $datos = $request->validate([
             'estatus' => 'required|string|in:pendiente,en preparacion,entregado',
         ]);
 
@@ -1029,20 +1036,27 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         if (! AccesoFacturas::esPedidoDeCocina($pxf->factura)) {
             abort(404);
         }
-        
-        $tracking = $pxf->estatusTracking;
-        if (!$tracking) {
-            $tracking = new \App\Models\EstatusXFactura();
-            $tracking->productosxfactura_id = $pxf->id;
+        $mesaId = $pxf->factura->mesa_id;
+
+        DB::transaction(function () use ($pxf, $mesaId, $datos) {
+            if ($mesaId) {
+                Mesa::whereKey($mesaId)->lockForUpdate()->first();
+            }
+            $factura = Factura::whereKey($pxf->factura_id)->lockForUpdate()->first();
+            $item = App\Models\ProductoXFactura::whereKey($pxf->id)->lockForUpdate()->first();
+            if (! $factura || ! $item || (int) $item->factura_id !== (int) $factura->id || ! AccesoFacturas::esPedidoDeCocina($factura)) {
+                throw OperacionRechazada::conflicto('El pedido ya fue cobrado o modificado; no se cambió el estado del producto.', route('admin.cocina'));
+            }
+
+            \App\Models\EstatusXFactura::updateOrCreate(['productosxfactura_id' => $item->id], ['estatus' => $datos['estatus']]);
+        }, 3);
+
+        Notificar::pedido($mesaId ? (int) $mesaId : null);
+
+        if ($request->ajax() || $request->expectsJson()) {
+            return response()->json(['success' => true, 'estatus' => $datos['estatus']]);
         }
-        $tracking->estatus = $request->input('estatus');
-        $tracking->save();
-        
-        $mesaId = $pxf->factura->mesa_id ?? null;
-        if ($mesaId) {
-            event(new \App\Events\PedidoActualizado($mesaId));
-        }
-        
+
         return redirect()->route('admin.cocina')->with('success', 'Estatus del producto actualizado.');
     })->middleware('permiso:cocina.gestionar')->name('cocina.item.status');
 

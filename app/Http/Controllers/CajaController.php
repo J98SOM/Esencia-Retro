@@ -100,12 +100,15 @@ class CajaController extends Controller
     public function cierre(Request $request)
     {
         $request->validate([
+            'turno_id' => 'required|integer|min:1',
             'monto_final' => 'required',
             'notas' => 'nullable|string|max:2000',
+        ], [
+            'turno_id.required' => 'No se identificó el turno a cerrar. Recarga la pantalla de caja.',
         ]);
 
         try {
-            $cierre = TurnoCaja::cerrar($request->user(), $request->input('monto_final'), $request->input('notas'));
+            $cierre = TurnoCaja::cerrar($request->user(), $request->input('monto_final'), $request->input('notas'), (int) $request->input('turno_id'));
         } catch (OperacionRechazada $e) {
             return redirect()->back()->with('error', $e->getMessage());
         }

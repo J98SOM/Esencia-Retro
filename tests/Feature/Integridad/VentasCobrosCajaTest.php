@@ -146,7 +146,7 @@ class VentasCobrosCajaTest extends TestCase
         $this->pedido($mesa, $botella, 1);
         $this->cobrarMesa($mesa, ['monto_efectivo' => 100000])->assertSessionHas('success');
 
-        $this->post('/admin/caja/cierre', ['monto_final' => 120000])->assertSessionHas('success');
+        $this->post('/admin/caja/cierre', ['monto_final' => 120000, 'turno_id' => \App\Models\AperturaCaja::where('estado', 'abierta')->value('id')])->assertSessionHas('success');
         $cerrada = $turno->fresh();
 
         $this->assertSame('cerrada', $cerrada->estado);
@@ -318,7 +318,7 @@ class VentasCobrosCajaTest extends TestCase
         $turno = $this->abrirTurno();
         $mesa = $this->mesaNormal();
         $factura = $this->pedido($mesa, $this->hamburguesa, 1);
-        $this->post('/admin/caja/cierre', ['monto_final' => 0])->assertSessionHas('success');
+        $this->post('/admin/caja/cierre', ['monto_final' => 0, 'turno_id' => \App\Models\AperturaCaja::where('estado', 'abierta')->value('id')])->assertSessionHas('success');
         $this->assertSame('cerrada', $turno->fresh()->estado);
 
         $this->cobrarMesa($mesa, ['monto_efectivo' => 15000], $factura, [], true)->assertStatus(409);
@@ -351,7 +351,7 @@ class VentasCobrosCajaTest extends TestCase
         $mesa = $this->mesaNormal();
         $this->actingAs($mesero);
         $factura = $this->pedido($mesa, $this->hamburguesa, 2);
-        $this->actingAs($this->admin())->post('/admin/caja/cierre', ['monto_final' => 0]);
+        $this->actingAs($this->admin())->post('/admin/caja/cierre', ['monto_final' => 0, 'turno_id' => \App\Models\AperturaCaja::where('estado', 'abierta')->value('id')]);
 
         $this->travel(2)->hours();
         $turno2 = $this->abrirTurno();
@@ -383,7 +383,7 @@ class VentasCobrosCajaTest extends TestCase
         $this->cobrarMesa($mesa, ['monto_tarjeta' => 30000])->assertSessionHas('success');
 
         $this->travelTo(now()->setTime(3, 15));
-        $this->post('/admin/caja/cierre', ['monto_final' => 114000])->assertSessionHas('success');
+        $this->post('/admin/caja/cierre', ['monto_final' => 114000, 'turno_id' => \App\Models\AperturaCaja::where('estado', 'abierta')->value('id')])->assertSessionHas('success');
 
         $cerrada = $turno->fresh();
         $this->assertEquals(15000, $cerrada->ventas_efectivo);

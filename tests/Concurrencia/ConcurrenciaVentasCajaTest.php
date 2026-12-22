@@ -132,7 +132,7 @@ class ConcurrenciaVentasCajaTest extends TestCase
         for ($i = 1; $i <= 8; $i++) {
             $peticiones[] = $this->ventaApi($token, "venta-vs-cierre-{$i}");
         }
-        $peticiones[] = ['metodo' => 'POST', 'uri' => '/admin/caja/cierre', 'usuario_id' => $admin->id, 'datos' => ['monto_final' => 0]];
+        $peticiones[] = ['metodo' => 'POST', 'uri' => '/admin/caja/cierre', 'usuario_id' => $admin->id, 'datos' => ['monto_final' => 0, 'turno_id' => \App\Models\AperturaCaja::where('estado', 'abierta')->value('id')]];
         $resultados = $this->enParalelo($peticiones);
 
         $cerrada = $turno->fresh();

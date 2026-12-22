@@ -361,7 +361,7 @@ class InventarioPedidosTest extends TestCase
         $mesa = $this->mesaNormal();
         $this->agregar($mesa, [$this->cerveza->id => 2])->assertOk();
         $item = $this->item($this->pendiente($mesa), $this->cerveza);
-        $this->post('/admin/caja/cierre', ['monto_final' => 0])->assertSessionHas('success');
+        $this->post('/admin/caja/cierre', ['monto_final' => 0, 'turno_id' => \App\Models\AperturaCaja::where('estado', 'abierta')->value('id')])->assertSessionHas('success');
         $this->assertSame('cerrada', $turno->fresh()->estado);
 
         $this->cambiarCantidad($mesa, $item, 5)->assertStatus(409);

@@ -332,6 +332,8 @@
 
             <form action="{{ route('admin.caja.cierre') }}" method="POST" class="space-y-4">
                 @csrf
+                {{-- Turno que se está viendo: si ya se cerró y se abrió otro, el cierre se rechaza --}}
+                <input type="hidden" name="turno_id" value="{{ $activeCaja?->id }}">
                 <div>
                     <label class="block text-xs uppercase tracking-widest font-bold text-slate-400 mb-2">Monto Real en Caja ($)</label>
                     <input type="number" name="monto_final" min="0" step="0.01" required placeholder="0.00" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary transition-all font-bold text-lg">

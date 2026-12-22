@@ -95,7 +95,7 @@ class ReportesYAlquileresTest extends TestCase
         $this->get('/admin/dashboard')->assertViewHas('ventasDia', 210000)->assertViewHas('topProducto', 'Plato');
 
         // Cierre: el efectivo esperado suma el neto (140.000), no lo recibido (200.000)
-        $this->post('/admin/caja/cierre', ['monto_final' => 190000])->assertSessionHas('success');
+        $this->post('/admin/caja/cierre', ['monto_final' => 190000, 'turno_id' => \App\Models\AperturaCaja::where('estado', 'abierta')->value('id')])->assertSessionHas('success');
         $arqueo = Arqueo::congelado($turno->fresh());
         $this->assertSame(14000000, $arqueo['ventas_netas_efectivo']);
         $this->assertSame(19000000, $arqueo['efectivo_esperado']);
@@ -159,7 +159,7 @@ class ReportesYAlquileresTest extends TestCase
         Carbon::setTestNow('2026-12-20 01:30:00');
         $this->venta(['monto_tarjeta' => 70000]);
         Carbon::setTestNow('2026-12-20 03:00:00');
-        $this->post('/admin/caja/cierre', ['monto_final' => 120000])->assertSessionHas('success');
+        $this->post('/admin/caja/cierre', ['monto_final' => 120000, 'turno_id' => \App\Models\AperturaCaja::where('estado', 'abierta')->value('id')])->assertSessionHas('success');
 
         // Por turno: ambas ventas; por día calendario: cada una en su día
         $this->reporte(['turno_id' => $turno->id])

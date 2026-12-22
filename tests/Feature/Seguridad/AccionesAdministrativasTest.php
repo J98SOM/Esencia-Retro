@@ -112,12 +112,12 @@ class AccionesAdministrativasTest extends TestCase
 
         // Cocina: cierre denegado, la caja sigue abierta
         $this->actingAs($this->cocina());
-        $this->assertDenegadoWeb($this->post('/admin/caja/cierre', ['monto_final' => 0]));
+        $this->assertDenegadoWeb($this->post('/admin/caja/cierre', ['monto_final' => 0, 'turno_id' => \App\Models\AperturaCaja::where('estado', 'abierta')->value('id')]));
         $this->assertDatabaseHas('aperturas_caja', ['id' => $caja->id, 'estado' => 'abierta']);
 
         // Admin: cierre permitido
         $this->actingAs($this->admin());
-        $this->post('/admin/caja/cierre', ['monto_final' => 1000]);
+        $this->post('/admin/caja/cierre', ['monto_final' => 1000, 'turno_id' => \App\Models\AperturaCaja::where('estado', 'abierta')->value('id')]);
         $this->assertDatabaseMissing('aperturas_caja', ['id' => $caja->id, 'estado' => 'abierta']);
     }
 

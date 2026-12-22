@@ -75,19 +75,25 @@ final class TurnoCaja
     }
 
     /**
-     * Cierra el turno abierto congelando el arqueo. Espera a las ventas en curso
-     * (bloqueo exclusivo) y calcula sobre los cobros ya confirmados.
+     * Cierra el turno $turnoEsperado (el que el administrador estaba viendo)
+     * congelando el arqueo. Espera a las ventas en curso (bloqueo exclusivo) y
+     * calcula sobre los cobros ya confirmados. Si ese turno ya se cerró, o el
+     * abierto es otro, se rechaza sin tocar la caja abierta.
      *
      * @return array{turno: AperturaCaja, arqueo: array}
      */
-    public static function cerrar(User $usuario, mixed $montoContado, ?string $notas): array
+    public static function cerrar(User $usuario, mixed $montoContado, ?string $notas, int $turnoEsperado): array
     {
         $contado = Dinero::aCentavos($montoContado, 'monto final');
 
-        return DB::transaction(function () use ($usuario, $contado, $notas) {
+        return DB::transaction(function () use ($usuario, $contado, $notas, $turnoEsperado) {
             $turno = AperturaCaja::where('estado', 'abierta')->lockForUpdate()->first();
-            if (! $turno) {
-                throw OperacionRechazada::conflicto('No hay ninguna caja abierta para cerrar.');
+            if (! $turno || $turno->id !== $turnoEsperado) {
+                $esperado = AperturaCaja::find($turnoEsperado);
+                $detalle = $esperado && $esperado->estado === 'cerrada'
+                    ? "El turno #{$turnoEsperado} ya fue cerrado".($esperado->fecha_cierre ? ' el '.$esperado->fecha_cierre->format('d/m/Y H:i') : '').'.'
+                    : "El turno #{$turnoEsperado} no es el turno abierto.";
+                throw OperacionRechazada::conflicto($detalle.($turno ? " Ahora está abierto el turno #{$turno->id}; no se modificó." : ' No hay ninguna caja abierta.').' Recarga la pantalla de caja.');
             }
 
             $arqueo = Arqueo::calcular($turno, $contado);
