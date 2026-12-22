@@ -37,7 +37,7 @@ final class FacturaAlquiler
     /**
      * @return array{lineas: array<int, array{producto_id:?int, descripcion:?string, cantidad:string, precio_unitario:string}>, total:int}
      */
-    public static function lineas(mixed $items): array
+    public static function lineas(mixed $items, array $archivadosPermitidos = []): array
     {
         if (! is_array($items) || $items === []) {
             throw ValidationException::withMessages(['items' => 'Agrega al menos un ítem con descripción, cantidad y precio válidos.']);
@@ -69,6 +69,9 @@ final class FacturaAlquiler
                     throw ValidationException::withMessages(['items' => "Ítem {$n}: el producto indicado no existe."]);
                 }
                 $productoId = (int) $pid;
+                if (! in_array($productoId, array_map('intval', $archivadosPermitidos), true) && Producto::whereKey($productoId)->whereNotNull('archivado_at')->exists()) {
+                    throw ValidationException::withMessages(['items' => "Ítem {$n}: el producto ya no está disponible (archivado)."]);
+                }
             }
             if ($productoId === null && $descripcion === '') {
                 throw ValidationException::withMessages(['items' => "Ítem {$n}: indica una descripción o un producto."]);
@@ -91,6 +94,9 @@ final class FacturaAlquiler
 
         if ($lineas === []) {
             throw ValidationException::withMessages(['items' => 'Agrega al menos un ítem con descripción, cantidad y precio válidos.']);
+        }
+        if ($total > Dinero::MAXIMO_CENTAVOS) {
+            throw ValidationException::withMessages(['items' => 'El total de la factura excede el máximo permitido.']);
         }
 
         return ['lineas' => $lineas, 'total' => $total];

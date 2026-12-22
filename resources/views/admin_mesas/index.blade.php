@@ -31,6 +31,14 @@
         </div>
     @endif
 
+    @if(session('error'))
+        <div class="mb-4">
+            <div class="p-3 rounded bg-error/20 text-error" role="alert">
+                {{ session('error') }}
+            </div>
+        </div>
+    @endif
+
     @if($errors->any())
         <div class="mb-4">
             <div class="p-3 rounded bg-error/20 text-error">
@@ -96,7 +104,7 @@
                             @endif
                         @endif
                         @can('mesas.administrar')
-                        <form method="POST" action="{{ route('admin.mesas.delete', ['id' => $m->id]) }}" onsubmit="return confirm('¿Eliminar mesa?')">
+                        <form method="POST" action="{{ route('admin.mesas.delete', ['id' => $m->id]) }}" onsubmit="return confirm('¿Eliminar mesa? Si tiene facturas anteriores se archivará para conservar su historial. Con un pedido pendiente no se puede eliminar.')">
                             @csrf
                             <button type="submit" class="w-full py-2 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-colors">Eliminar</button>
                         </form>
@@ -106,6 +114,19 @@
             </div>
         @endforeach
     </div>
+    @if($mesasArchivadas->isNotEmpty())
+        <details class="mt-8 bg-surface-container-low rounded-2xl border border-white/5 p-6">
+            <summary class="cursor-pointer text-xs font-bold uppercase tracking-widest text-outline">Mesas archivadas ({{ $mesasArchivadas->count() }})</summary>
+            <div class="mt-4 space-y-2">
+                @foreach($mesasArchivadas as $a)
+                    <div class="flex items-center justify-between text-sm">
+                        <span class="text-on-surface-variant">{{ $a->nombre }} · archivada {{ $a->archivado_at?->format('d/m/Y') }}</span>
+                        <form method="POST" action="{{ route('admin.mesas.restaurar', ['id' => $a->id]) }}">@csrf<button type="submit" class="text-xs font-bold text-primary bg-primary/10 hover:bg-primary hover:text-on-primary px-3 py-1.5 rounded-lg">Restaurar</button></form>
+                    </div>
+                @endforeach
+            </div>
+        </details>
+    @endif
 </div>
 
 @push('modals')

@@ -30,6 +30,14 @@
         </div>
     @endif
 
+    @if(session('error'))
+        <div class="px-6 md:px-10 mb-4">
+            <div class="p-3 rounded bg-error/20 text-error" role="alert">
+                {{ session('error') }}
+            </div>
+        </div>
+    @endif
+
     @if($errors->any())
         <div class="px-6 md:px-10 mb-4">
             <div class="p-3 rounded bg-error/20 text-error">
@@ -90,7 +98,7 @@
                                 class="w-8 h-8 rounded-lg flex items-center justify-center bg-white/5 text-white hover:bg-primary/20 hover:text-primary transition-colors">
                                 <span class="material-symbols-outlined text-sm">edit</span>
                             </button>
-                            <form method="POST" action="{{ route('admin.productos.delete', ['id' => $p->id]) }}" onsubmit="return confirm('¿Eliminar producto?')">
+                            <form method="POST" action="{{ route('admin.productos.delete', ['id' => $p->id]) }}" onsubmit="return confirm('¿Eliminar producto? Si ya se vendió, se archivará: dejará de estar disponible y se conservará en las facturas anteriores.')">
                                 @csrf
                                 <button type="submit" class="w-8 h-8 rounded-lg flex items-center justify-center bg-white/5 text-error hover:bg-error/20 transition-colors">
                                     <span class="material-symbols-outlined text-sm">delete</span>
@@ -101,6 +109,19 @@
                 </div>
             @endforeach
         </div>
+        @if($archivados->isNotEmpty())
+            <details class="mt-10 bg-surface-container-low rounded-2xl border border-white/5 p-6">
+                <summary class="cursor-pointer text-xs font-bold uppercase tracking-widest text-outline">Productos archivados ({{ $archivados->count() }}): no disponibles para nuevas ventas</summary>
+                <div class="mt-4 space-y-2">
+                    @foreach($archivados as $a)
+                        <div class="flex items-center justify-between text-sm">
+                            <span class="text-on-surface-variant">{{ $a->nombre }} · {{ $a->categoria }} · ${{ number_format($a->precio, 0, ',', '.') }} · archivado {{ $a->archivado_at?->format('d/m/Y') }}</span>
+                            <form method="POST" action="{{ route('admin.productos.restaurar', ['id' => $a->id]) }}">@csrf<button type="submit" class="text-xs font-bold text-primary bg-primary/10 hover:bg-primary hover:text-on-primary px-3 py-1.5 rounded-lg">Restaurar</button></form>
+                        </div>
+                    @endforeach
+                </div>
+            </details>
+        @endif
     </section>
 
     @push('modals')

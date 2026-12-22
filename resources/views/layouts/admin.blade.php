@@ -151,7 +151,7 @@
     <div id="modal-overlay" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] hidden items-center justify-center opacity-0 transition-opacity duration-300">
         <!-- New Order Modal -->
         @php
-            $freeMesas = \App\Models\Mesa::whereDoesntHave('facturas', function($query) {
+            $freeMesas = \App\Models\Mesa::activos()->whereDoesntHave('facturas', function($query) {
                 $query->whereNotIn(\Illuminate\Support\Facades\DB::raw(\App\Support\EstadoFactura::SQL), \App\Support\EstadoFactura::PAGADA);
             })
             ->when(! \Illuminate\Support\Facades\Gate::allows('mesas.administrativas'), fn ($q) => $q->where('es_admin', false))
@@ -243,7 +243,7 @@
             </a>
         </div>
         @php
-            $allProducts = \App\Models\Producto::orderBy('nombre')->get();
+            $allProducts = \App\Models\Producto::activos()->orderBy('nombre')->get();
             $beverageProducts = $allProducts->filter(fn($p) => !$p->esPetaco());
         @endphp
         <!-- Añadir Producto a la orden Modal (global) -->

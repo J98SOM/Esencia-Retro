@@ -12,7 +12,7 @@ class MesaController extends Controller
 {
     public function index(): JsonResponse
     {
-        $query = Mesa::with(['latestFactura'])
+        $query = Mesa::activos()->with(['latestFactura'])
             ->orderByRaw('LENGTH(nombre) ASC')
             ->orderBy('nombre', 'ASC');
             
@@ -48,10 +48,13 @@ class MesaController extends Controller
         return response()->json($mesa);
     }
 
+    /** Con pedido pendiente: 409. Con historial: se archiva. Sin historial: se elimina (204). */
     public function destroy(Mesa $mesa): JsonResponse
     {
-        $mesa->delete();
+        $resultado = \App\Support\Catalogo\Catalogo::eliminarMesa($mesa->id);
 
-        return response()->json(null, 204);
+        return $resultado === \App\Support\Catalogo\Catalogo::ELIMINADO
+            ? response()->json(null, 204)
+            : response()->json(['resultado' => $resultado, 'message' => \App\Support\Catalogo\Catalogo::mensaje($resultado, 'mesa', true)]);
     }
 }

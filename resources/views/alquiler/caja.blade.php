@@ -397,7 +397,7 @@
         };
         window.NEXT_INVOICE_NO = '{{ ($nextInvoiceNo ?? '') ?: '0001' }}';
         window.CAJA_PRELOAD = {!! json_encode($cajaPreload ?? null) !!};
-        window.ALL_PRODUCTS = {!! json_encode(\App\Models\Producto::all(['id', 'nombre', 'precio'])) !!};
+        window.ALL_PRODUCTS = {!! json_encode(\App\Models\Producto::activos()->get(['id', 'nombre', 'precio'])) !!};
     </script>
 
     <script>

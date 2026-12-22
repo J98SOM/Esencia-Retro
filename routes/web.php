@@ -103,7 +103,7 @@ Route::post('/logout', function (Request $request) {
 Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     
     Route::get('/dashboard', function () {
-        $mesas = Mesa::with(['latestFactura.productos.producto'])
+        $mesas = Mesa::activos()->with(['latestFactura.productos.producto'])
             ->when(! Gate::allows('mesas.administrativas'), fn ($q) => $q->where('es_admin', false))
             ->orderByRaw('LENGTH(nombre) ASC')
             ->orderBy('nombre', 'ASC')
@@ -140,8 +140,9 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
 
     // CRUD de Productos (Web)
     Route::get('/productos', function () {
-        $productos = Producto::orderBy('nombre')->get();
-        $disponiblesParaPetaco = Producto::whereRaw("LOWER(categoria) != 'petaco'")->orderBy('nombre')->get(['id', 'nombre', 'precio']);
+        $productos = Producto::activos()->orderBy('nombre')->get();
+        $archivados = Producto::archivados()->orderBy('nombre')->get();
+        $disponiblesParaPetaco = Producto::activos()->whereRaw("LOWER(categoria) != 'petaco'")->orderBy('nombre')->get(['id', 'nombre', 'precio']);
         $categorias = Producto::select('categoria')
             ->distinct()
             ->whereNotNull('categoria')
@@ -149,23 +150,31 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             ->filter(fn($c) => strtolower(trim($c)) !== 'petaco' && trim($c) !== '')
             ->values();
             
-        return view('productos.index', compact('productos', 'disponiblesParaPetaco', 'categorias'));
+        return view('productos.index', compact('productos', 'archivados', 'disponiblesParaPetaco', 'categorias'));
     })->middleware('permiso:productos.administrar')->name('productos');
 
-    Route::post('/productos', function (Request $request) {
-        $data = $request->validate([
-            'nombre' => 'required|string|max:255',
-            'precio' => 'required|numeric|min:0',
-            'categoria' => 'required|string|max:255',
+    // Validación única de productos (web y API): App\Support\Catalogo\ValidacionProducto
+    $datosProducto = function (Request $request, ?Producto $producto = null) {
+        $data = $request->validate(\App\Support\Catalogo\ValidacionProducto::reglas() + [
             'nueva_categoria' => 'nullable|string|max:255',
             'imagen' => 'nullable|image|max:2048',
         ]);
+        $data['precio'] = \App\Support\Catalogo\ValidacionProducto::precio($data['precio']);
 
         // Manejar categoría personalizada si seleccionó "otra"
         if ($data['categoria'] === 'otra' && !empty($data['nueva_categoria'])) {
             $data['categoria'] = trim($data['nueva_categoria']);
         }
         unset($data['nueva_categoria']);
+        if ($producto) {
+            \App\Support\Catalogo\ValidacionProducto::verificarCambioCategoria($producto, $data['categoria']);
+        }
+
+        return $data;
+    };
+
+    Route::post('/productos', function (Request $request) use ($datosProducto) {
+        $data = $datosProducto($request);
 
         if ($request->hasFile('imagen')) {
             $uploaded = CloudinaryHelper::upload($request->file('imagen'));
@@ -178,21 +187,9 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         return redirect()->route('admin.productos')->with('success', 'Producto creado correctamente.');
     })->middleware('permiso:productos.administrar')->name('productos.store');
 
-    Route::post('/productos/{id}', function (Request $request, $id) {
+    Route::post('/productos/{id}', function (Request $request, $id) use ($datosProducto) {
         $producto = Producto::findOrFail($id);
-        
-        $data = $request->validate([
-            'nombre' => 'required|string|max:255',
-            'precio' => 'required|numeric|min:0',
-            'categoria' => 'required|string|max:255',
-            'nueva_categoria' => 'nullable|string|max:255',
-            'imagen' => 'nullable|image|max:2048',
-        ]);
-
-        if (isset($data['categoria']) && $data['categoria'] === 'otra' && !empty($data['nueva_categoria'])) {
-            $data['categoria'] = trim($data['nueva_categoria']);
-        }
-        unset($data['nueva_categoria']);
+        $data = $datosProducto($request, $producto);
 
         if ($request->hasFile('imagen')) {
             CloudinaryHelper::deleteProductImage($producto);
@@ -206,14 +203,23 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         return redirect()->route('admin.productos')->with('success', 'Producto actualizado correctamente.');
     })->middleware('permiso:productos.administrar')->name('productos.update');
 
+    // Con historial (ventas, petacos, movimientos) se archiva; sin historial se elimina
     Route::post('/productos/{id}/delete', function ($id) {
         $producto = Producto::findOrFail($id);
-        CloudinaryHelper::deleteProductImage($producto);
-        $producto->delete();
-        return redirect()->route('admin.productos')->with('success', 'Producto eliminado correctamente.');
+        $resultado = \App\Support\Catalogo\Catalogo::eliminarProducto($producto->id);
+        if ($resultado === \App\Support\Catalogo\Catalogo::ELIMINADO) {
+            CloudinaryHelper::deleteProductImage($producto);
+        }
+        return redirect()->route('admin.productos')->with('success', \App\Support\Catalogo\Catalogo::mensaje($resultado, 'producto'));
     })->middleware('permiso:productos.administrar')->name('productos.delete');
 
-    // CRUD de Inventario (Web)
+    Route::post('/productos/{id}/restaurar', function ($id) {
+        \App\Support\Catalogo\Catalogo::restaurar(Producto::class, (int) $id);
+        return redirect()->route('admin.productos')->with('success', 'Producto restaurado: vuelve a estar disponible para la venta.');
+    })->middleware('permiso:productos.administrar')->name('productos.restaurar');
+
+    // CRUD de Inventario (Web). Toda variación de stock es un movimiento registrado
+    // (App\Support\Inventario\Existencias / Insumos), nunca una sobrescritura.
     Route::get('/inventario', function () {
         $inventarios = Inventario::with('producto')->get();
         $productos = Producto::all();
@@ -249,14 +255,18 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     })->middleware('permiso:inventario.administrar')->name('inventario.update');
 
     Route::post('/inventario/{id}/delete', function ($id) {
-        $inventario = Inventario::findOrFail($id);
-        $inventario->delete();
-        return redirect()->route('admin.inventario')->with('success', 'Insumo eliminado correctamente.');
+        $resultado = \App\Support\Catalogo\Catalogo::eliminarInsumo((int) Inventario::findOrFail($id)->id);
+        return redirect()->route('admin.inventario')->with('success', \App\Support\Catalogo\Catalogo::mensaje($resultado, 'insumo'));
     })->middleware('permiso:inventario.administrar')->name('inventario.delete');
+
+    Route::post('/inventario/{id}/restaurar', function ($id) {
+        \App\Support\Catalogo\Catalogo::restaurar(Inventario::class, (int) $id);
+        return redirect()->route('admin.inventario')->with('success', 'Insumo restaurado.');
+    })->middleware('permiso:inventario.administrar')->name('inventario.restaurar');
 
     // CRUD de Mesas (Web)
     Route::get('/mesas', function () {
-        $query = Mesa::with(['latestFactura.productos.producto'])
+        $query = Mesa::activos()->with(['latestFactura.productos.producto'])
             ->orderByRaw('LENGTH(nombre) ASC')
             ->orderBy('nombre', 'ASC');
             
@@ -265,8 +275,9 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         }
         
         $mesas = $query->get();
+        $mesasArchivadas = Gate::allows('mesas.administrar') ? Mesa::archivados()->orderBy('nombre')->get() : collect();
         $activeCaja = \App\Models\AperturaCaja::where('estado', 'abierta')->exists();
-        return view('admin_mesas.index', compact('mesas', 'activeCaja'));
+        return view('admin_mesas.index', compact('mesas', 'mesasArchivadas', 'activeCaja'));
     })->middleware('permiso:mesas.ver')->name('mesas');
 
     Route::post('/mesas', function (Request $request) {
@@ -304,11 +315,16 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         return redirect()->route('admin.mesas')->with('success', 'Mesa registrada correctamente.');
     })->middleware('permiso:mesas.administrar')->name('mesas.store');
 
+    // Con pedido pendiente: rechazado. Con historial: se archiva. Sin historial: se elimina.
     Route::post('/mesas/{id}/delete', function ($id) {
-        $mesa = Mesa::findOrFail($id);
-        $mesa->delete();
-        return redirect()->route('admin.mesas')->with('success', 'Mesa eliminada correctamente.');
+        $resultado = \App\Support\Catalogo\Catalogo::eliminarMesa((int) Mesa::findOrFail($id)->id);
+        return redirect()->route('admin.mesas')->with('success', \App\Support\Catalogo\Catalogo::mensaje($resultado, 'mesa', true));
     })->middleware('permiso:mesas.administrar')->name('mesas.delete');
+
+    Route::post('/mesas/{id}/restaurar', function ($id) {
+        \App\Support\Catalogo\Catalogo::restaurar(Mesa::class, (int) $id);
+        return redirect()->route('admin.mesas')->with('success', 'Mesa restaurada.');
+    })->middleware('permiso:mesas.administrar')->name('mesas.restaurar');
 
     Route::post('/mesas/{id}/verify-password', function (Request $request, $id) {
         $mesa = Mesa::findOrFail($id);
@@ -503,6 +519,9 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
                 return ['mensaje' => 'Producto eliminado.', 'evento' => "Se quitó {$nombre} de :mesa"];
             }
 
+            if ($cantidad > (float) $item->cantidad && $item->producto) {
+                PedidoPos::exigirVendible($item->producto, true); // no se venden más unidades de un producto archivado
+            }
             $item->cantidad = $cantidad; // el observer descuenta o devuelve la diferencia
             if ($mesa->es_admin) {
                 $item->precio_unitario = 0;
@@ -905,7 +924,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             }
         }
 
-        $products = Producto::select('id', 'nombre', 'precio')->get();
+        $products = Producto::activos()->select('id', 'nombre', 'precio')->get();
 
         return view('admin_alquiler.index', [
             'nextInvoiceNo' => $nextStr,
@@ -940,7 +959,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             }
         }
 
-        $products = Producto::select('id', 'nombre', 'precio')->get();
+        $products = Producto::activos()->select('id', 'nombre', 'precio')->get();
 
         return view('admin_alquiler.index', [
             'nextInvoiceNo' => $nextStr,
@@ -1059,7 +1078,7 @@ Route::middleware('auth')->post('/alquiler/caja/preload', function (Request $req
     $items = [];
     if (is_array($products)) {
         foreach ($products as $it) {
-            $p = \App\Models\Producto::find($it['id']);
+            $p = \App\Models\Producto::activos()->find($it['id']);
             if ($p) {
                 $items[] = [
                     'producto_id' => $p->id,

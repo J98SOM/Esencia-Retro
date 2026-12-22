@@ -202,7 +202,9 @@ class AlquilerController extends Controller
         }
 
         $conItems = array_key_exists('items', $invoice);
-        $items = $conItems ? FacturaAlquiler::lineas($invoice['items']) : null;
+        // Productos archivados: solo se conservan los que ya estaban en esta factura
+        $yaIncluidos = \App\Models\ProductoXFactura::where('factura_id', $invoice['factura_id'])->whereNotNull('producto_id')->pluck('producto_id')->all();
+        $items = $conItems ? FacturaAlquiler::lineas($invoice['items'], $yaIncluidos) : null;
         $usuario = $request->user();
 
         $factura = DB::transaction(function () use ($invoice, $items, $usuario) {

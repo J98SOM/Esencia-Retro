@@ -10,6 +10,7 @@ use App\Models\PetacoProducto;
 use App\Models\Producto;
 use App\Models\ProductoXFactura;
 use App\Models\User;
+use App\Support\Catalogo\ValidacionProducto;
 use App\Support\Consecutivos;
 use App\Support\Dinero;
 use App\Support\EstadoFactura;
@@ -47,6 +48,7 @@ final class PedidoPos
     public static function abrir(?Mesa $mesa, User $usuario, array $cliente = []): Factura
     {
         self::exigirTransaccion();
+        self::exigirMesaActiva($mesa);
 
         return Factura::create([
             'tipo' => 'pos',
@@ -95,6 +97,9 @@ final class PedidoPos
         if ($faltantes !== []) {
             throw ValidationException::withMessages(['products' => 'Producto inexistente: '.implode(', ', $faltantes).'.']);
         }
+        foreach ($productos as $producto) {
+            self::exigirVendible($producto);
+        }
 
         $lineas = [];
         foreach ($ids as $productoId => $cantidad) {
@@ -138,6 +143,9 @@ final class PedidoPos
         if ($existentes->count() !== count($ids)) {
             throw ValidationException::withMessages(['petaco_components' => 'Una de las bebidas del petaco no existe.']);
         }
+        if ($archivada = Producto::whereIn('id', $ids)->whereNotNull('archivado_at')->value('nombre')) {
+            throw ValidationException::withMessages(['petaco_components' => "La bebida {$archivada} ya no está disponible (producto archivado)."]);
+        }
         if ($existentes->contains(fn (Producto $p) => $p->esPetaco())) {
             throw ValidationException::withMessages(['petaco_components' => 'Un petaco no puede contener otro petaco.']);
         }
@@ -156,10 +164,31 @@ final class PedidoPos
     public static function agregar(Factura $factura, ?Mesa $mesa, array $lineas): array
     {
         self::exigirTransaccion();
+        self::exigirMesaActiva($mesa);
         $esAdmin = (bool) $mesa?->es_admin;
         $agregados = [];
 
+        // Productos y bebidas leídos con bloqueo compartido (en orden de id): archivar o
+        // eliminar un producto espera a esta venta, o la venta ve el cambio y se rechaza.
+        $ids = [];
+        foreach ($lineas as $linea) {
+            $ids[] = $linea['producto']->id;
+            foreach ($linea['componentes'] as $componente) {
+                $ids[] = $componente['producto_id'];
+            }
+        }
+        $ids = array_values(array_unique($ids));
+        sort($ids);
+        $vigentes = Producto::whereIn('id', $ids)->orderBy('id')->sharedLock()->get()->keyBy('id');
+        foreach ($ids as $id) {
+            if (! isset($vigentes[$id])) {
+                throw OperacionRechazada::conflicto('Uno de los productos ya no existe. Recarga la pantalla.');
+            }
+            self::exigirVendible($vigentes[$id], true);
+        }
+
         foreach ($lineas as ['producto' => $producto, 'cantidad' => $cantidad, 'componentes' => $componentes]) {
+            $producto = $vigentes[$producto->id];
             $precio = $esAdmin ? '0.00' : Dinero::aDecimal(Dinero::desdeBaseDeDatos($producto->getRawOriginal('precio')));
 
             if ($producto->esPetaco()) {
@@ -227,10 +256,38 @@ final class PedidoPos
     public static function recalcularTotal(Factura $factura, ?Mesa $mesa): int
     {
         $total = self::totalCentavos($factura, $mesa);
+        if ($total < 0 || $total > Dinero::MAXIMO_CENTAVOS) {
+            throw new OperacionRechazada('El total del pedido queda fuera del rango permitido ('.Dinero::formato($total).'). No se registró el cambio.', 422);
+        }
         $factura->monto_total = Dinero::aDecimal($total);
         $factura->save();
 
         return $total;
+    }
+
+    /**
+     * Un producto solo se vende si está activo y su precio es válido. Los datos
+     * históricos no se corrigen: se rechaza la venta con un mensaje claro.
+     */
+    public static function exigirVendible(Producto $producto, bool $conflicto = false): void
+    {
+        $mensaje = null;
+        if ($producto->estaArchivado()) {
+            $mensaje = "El producto {$producto->nombre} ya no está disponible (archivado).";
+        } elseif (! ValidacionProducto::precioVendible($producto->getRawOriginal('precio'))) {
+            $mensaje = "El producto {$producto->nombre} tiene un precio inválido (".$producto->getRawOriginal('precio')."). Corrígelo en el catálogo antes de venderlo.";
+        }
+        if ($mensaje !== null) {
+            throw $conflicto ? OperacionRechazada::conflicto($mensaje) : ValidationException::withMessages(['products' => $mensaje]);
+        }
+    }
+
+    /** Las mesas archivadas no reciben pedidos nuevos (mesa ya bloqueada). */
+    public static function exigirMesaActiva(?Mesa $mesa): void
+    {
+        if ($mesa && $mesa->archivado_at !== null) {
+            throw OperacionRechazada::conflicto("La mesa {$mesa->nombre} está archivada y no admite pedidos nuevos.");
+        }
     }
 
     private static function esEntero(mixed $valor): bool

@@ -47,9 +47,9 @@ class MesaController extends Controller
 
     public function destroy(Mesa $mesa): RedirectResponse
     {
-        $mesa->delete();
+        $resultado = \App\Support\Catalogo\Catalogo::eliminarMesa($mesa->id);
 
-        return redirect()->route('mesas.index')->with('success', 'Mesa eliminada.');
+        return redirect()->route('mesas.index')->with('success', \App\Support\Catalogo\Catalogo::mensaje($resultado, 'mesa', true));
     }
 
     public function cards(): View

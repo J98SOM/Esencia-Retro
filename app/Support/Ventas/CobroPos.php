@@ -104,8 +104,19 @@ final class CobroPos
             throw new OperacionRechazada('El pedido no tiene productos para cobrar.');
         }
 
+        // Precios o cantidades históricos inválidos: no se cobra (tampoco se corrigen solos)
+        foreach (ProductoXFactura::where('factura_id', $factura->id)->get(['id', 'descripcion', 'cantidad', 'precio_unitario']) as $item) {
+            if (Dinero::desdeBaseDeDatos($item->getRawOriginal('precio_unitario')) < 0 || Dinero::desdeBaseDeDatos($item->getRawOriginal('cantidad')) <= 0) {
+                throw OperacionRechazada::conflicto('El pedido contiene un precio o una cantidad inválidos ('.($item->descripcion ?: 'ítem #'.$item->id)
+                    .'). Retira o corrige ese producto antes de cobrar.');
+            }
+        }
+
         $esAdmin = (bool) $mesa?->es_admin;
         $total = PedidoPos::totalCentavos($factura, $mesa);
+        if ($total < 0 || $total > Dinero::MAXIMO_CENTAVOS) {
+            throw OperacionRechazada::conflicto('El total del pedido está fuera del rango permitido; no se puede cobrar.');
+        }
         $cambio = self::calcularCambio($total, $pagos, $esAdmin);
         $ahora = now();
 
