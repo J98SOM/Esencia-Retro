@@ -122,7 +122,7 @@ class CompatibilidadHistoricaTest extends TestCase
         foreach ([
             'Pagadas sin fecha de cobro ni de creación (solo fecha del pedido, sin hora)' => 1,
             'Pagadas sin responsable del cobro registrado (históricas)' => 3,
-            'Pedidos pendientes con unidades vendidas antes del libro de inventario' => 1,
+            'Pedidos pendientes con unidades sin trazabilidad (histórica, parcial o indeterminada)' => 1,
             'Conciliaciones de inventario pendientes (inventario:conciliaciones)' => 1,
             'Insumos cuyo stock no coincide con su libro de movimientos' => 1,
             'Pedidos pendientes con precios o cantidades no válidos' => 1,

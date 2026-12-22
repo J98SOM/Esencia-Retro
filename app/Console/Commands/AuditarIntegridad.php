@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Support\EstadoFactura;
+use App\Support\Inventario\Trazabilidad;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -89,13 +90,28 @@ class AuditarIntegridad extends Command
         $hallazgos['Pagadas sin responsable del cobro registrado (históricas)'] = DB::table('facturas')
             ->whereIn($pagada, EstadoFactura::PAGADA)->whereNull('cobrado_por')->pluck('id');
 
-        $hallazgos['Pedidos pendientes con unidades vendidas antes del libro de inventario'] = DB::table('productosxfactura')
+        // Ítems principales de petaco ("por_componentes") nunca tienen unidades propias sin trazabilidad
+        $hallazgos['Pedidos pendientes con unidades sin trazabilidad (histórica, parcial o indeterminada)'] = DB::table('productosxfactura')
             ->join('facturas', 'facturas.id', '=', 'productosxfactura.factura_id')
             ->whereNotIn($pagada, EstadoFactura::PAGADA)
             ->where(fn ($q) => $q->where('productosxfactura.cantidad_sin_trazabilidad', '>', 0)
                 ->orWhereExists(fn ($e) => $e->from('petaco_productos')->whereColumn('petaco_productos.productosxfactura_id', 'productosxfactura.id')
                     ->where('petaco_productos.cantidad_sin_trazabilidad', '>', 0)))
             ->pluck('facturas.id');
+
+        foreach ([
+            Trazabilidad::HISTORICA => 'Ítems y bebidas sin trazabilidad histórica (ids de factura)',
+            Trazabilidad::PARCIAL => 'Ítems y bebidas con trazabilidad parcial (ids de factura)',
+            Trazabilidad::INDETERMINADA => 'Ítems y bebidas con trazabilidad indeterminada (ids de factura)',
+        ] as $estado => $nombre) {
+            $hallazgos[$nombre] = DB::table('productosxfactura')->where('estado_trazabilidad', $estado)->pluck('factura_id')
+                ->merge(DB::table('petaco_productos')->join('productosxfactura', 'productosxfactura.id', '=', 'petaco_productos.productosxfactura_id')
+                    ->where('petaco_productos.estado_trazabilidad', $estado)->pluck('productosxfactura.factura_id'));
+        }
+
+        $hallazgos['Ítems y bebidas sin estado de trazabilidad (ids de factura)'] = DB::table('productosxfactura')->whereNull('estado_trazabilidad')->pluck('factura_id')
+            ->merge(DB::table('petaco_productos')->join('productosxfactura', 'productosxfactura.id', '=', 'petaco_productos.productosxfactura_id')
+                ->whereNull('petaco_productos.estado_trazabilidad')->pluck('productosxfactura.factura_id'));
 
         $hallazgos['Conciliaciones de inventario pendientes (inventario:conciliaciones)'] = DB::table('conciliaciones_inventario')
             ->where('estado', 'pendiente')->pluck('id');

@@ -39,12 +39,17 @@ final class Existencias
 
     public const MAX_AJUSTE = 10_000_000;
 
-    /** Descuenta $cantidad unidades del producto para la referencia dada. */
-    public static function descontar(?int $productoId, string $cantidad, array $referencia, string $motivo): void
+    /**
+     * Descuenta $cantidad unidades del producto para la referencia dada.
+     * Devuelve las unidades de insumo descontadas: 0 si el producto no tiene
+     * insumo activo o su factor es 0 (la operación queda "sin descuento").
+     */
+    public static function descontar(?int $productoId, string $cantidad, array $referencia, string $motivo): int
     {
         if (! $productoId || bccomp($cantidad, '0', 2) <= 0) {
-            return;
+            return 0;
         }
+        $total = 0;
 
         $insumos = Inventario::where('producto_id', $productoId)
             ->whereNull('archivado_at')
@@ -69,17 +74,27 @@ final class Existencias
                 );
             }
 
-            self::registrar($insumo->id, $productoId, -$unidades, 'venta', $referencia, $motivo);
+            self::registrar($insumo->id, $productoId, -$unidades, 'venta', $referencia, $motivo, (int) $insumo->descuento_inventario, $cantidad);
+            $total += $unidades;
         }
+
+        return $total;
     }
 
     /**
      * Devuelve la parte $cantidad de un total registrado $cantidadAntes (por
-     * ejemplo, retirar 2 de 5 unidades). $sinTrazaAntes son las unidades
-     * históricas incluidas en $cantidadAntes. Devuelve las unidades históricas
-     * que quedan después del retiro (para guardarlas en el ítem).
+     * ejemplo, retirar 2 de 5 unidades). $sinTrazaAntes son las unidades sin
+     * trazabilidad incluidas en $cantidadAntes ($estado indica por qué; ver
+     * Trazabilidad). Devuelve las unidades sin trazabilidad que quedan después
+     * del retiro (para guardarlas en la fila).
+     *
+     * - Retiro parcial: primero se retiran (y concilian) las unidades sin
+     *   trazabilidad; después, las trazadas en proporción a lo registrado.
+     * - Retiro completo: se devuelve exactamente lo que el libro registra como
+     *   descontado y aún no devuelto para la referencia, y se concilian las
+     *   unidades sin trazabilidad que quedaban.
      */
-    public static function devolver(?int $productoId, string $cantidad, string $cantidadAntes, string $sinTrazaAntes, array $referencia, string $motivo): string
+    public static function devolver(?int $productoId, string $cantidad, string $cantidadAntes, string $sinTrazaAntes, array $referencia, string $motivo, ?string $estado = null): string
     {
         if (bccomp($cantidad, '0', 2) <= 0) {
             return self::max0(self::min($sinTrazaAntes, $cantidadAntes));
@@ -89,14 +104,16 @@ final class Existencias
         $retiroSinTraza = self::min($cantidad, $sinTraza);
         $retiroTrazado = bcsub(self::min($cantidad, $cantidadAntes), $retiroSinTraza, 2);
         $trazadoAntes = bcsub($cantidadAntes, $sinTraza, 2);
+        $completo = bccomp($cantidad, $cantidadAntes, 2) >= 0;
 
         if (bccomp($retiroSinTraza, '0', 2) > 0) {
-            Conciliaciones::registrar($productoId, $retiroSinTraza, $referencia,
-                $motivo.': unidades vendidas antes del registro de movimientos; su descuento real es desconocido');
+            Conciliaciones::registrar($productoId, $retiroSinTraza, $referencia, Trazabilidad::motivoConciliacion($estado, $motivo));
         }
 
-        if (bccomp($retiroTrazado, '0', 2) > 0 && bccomp($trazadoAntes, '0', 2) > 0) {
-            $todo = bccomp($retiroTrazado, $trazadoAntes, 2) >= 0;
+        if ($completo || (bccomp($retiroTrazado, '0', 2) > 0 && bccomp($trazadoAntes, '0', 2) > 0)) {
+            $todo = $completo || bccomp($retiroTrazado, $trazadoAntes, 2) >= 0;
+            // Unidades de producto devueltas: no se conocen en una fila parcial
+            $cantidadProducto = $estado === Trazabilidad::PARCIAL ? null : $retiroTrazado;
             $netos = self::consultaReferencia($referencia)
                 ->select('inventario_id', DB::raw('-SUM(cantidad) as neto'))
                 ->groupBy('inventario_id')
@@ -121,7 +138,7 @@ final class Existencias
 
                     continue;
                 }
-                self::registrar((int) $fila->inventario_id, $productoId, $unidades, 'devolucion', $referencia, $motivo);
+                self::registrar((int) $fila->inventario_id, $productoId, $unidades, 'devolucion', $referencia, $motivo, null, $cantidadProducto);
             }
         }
 
@@ -219,14 +236,24 @@ final class Existencias
         return $consulta->where('productosxfactura_id', $referencia['productosxfactura_id'] ?? 0)->whereNull('petaco_producto_id');
     }
 
-    /** Registra un movimiento de venta o devolución leyendo el stock resultante (fila ya bloqueada por el UPDATE). */
-    private static function registrar(int $inventarioId, ?int $productoId, int $cantidad, string $tipo, array $referencia, string $motivo): void
+    /** Unidades de insumo descontadas netas por la referencia, según el libro. */
+    public static function netoReferencia(array $referencia): int
     {
-        $resultante = (int) DB::table('inventarios')->where('id', $inventarioId)->value('stock_inicial');
-        self::insertar($inventarioId, $productoId, $cantidad, $tipo, $resultante - $cantidad, $resultante, $referencia, $motivo, null);
+        return (int) -self::consultaReferencia($referencia)->sum('cantidad');
     }
 
-    private static function insertar(int $inventarioId, ?int $productoId, int $cantidad, string $tipo, ?int $anterior, ?int $resultante, array $referencia, string $motivo, ?string $detalle): int
+    /**
+     * Registra un movimiento de venta o devolución leyendo el stock resultante
+     * (fila ya bloqueada por el UPDATE). Guarda el factor aplicado y las
+     * unidades de producto, para no depender nunca del factor vigente.
+     */
+    private static function registrar(int $inventarioId, ?int $productoId, int $cantidad, string $tipo, array $referencia, string $motivo, ?int $factor = null, ?string $cantidadProducto = null): void
+    {
+        $resultante = (int) DB::table('inventarios')->where('id', $inventarioId)->value('stock_inicial');
+        self::insertar($inventarioId, $productoId, $cantidad, $tipo, $resultante - $cantidad, $resultante, $referencia, $motivo, null, $factor, $cantidadProducto);
+    }
+
+    private static function insertar(int $inventarioId, ?int $productoId, int $cantidad, string $tipo, ?int $anterior, ?int $resultante, array $referencia, string $motivo, ?string $detalle, ?int $factor = null, ?string $cantidadProducto = null): int
     {
         return DB::table('movimientos_inventario')->insertGetId([
             'inventario_id' => $inventarioId,
@@ -240,6 +267,8 @@ final class Existencias
             'stock_resultante' => $resultante,
             'motivo' => mb_substr($motivo, 0, 60),
             'detalle' => $detalle !== null ? mb_substr($detalle, 0, 255) : null,
+            'factor' => $factor,
+            'cantidad_producto' => $cantidadProducto,
             'user_id' => auth()->id(),
             'created_at' => now(),
         ]);
