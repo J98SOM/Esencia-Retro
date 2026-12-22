@@ -22,8 +22,13 @@ use Throwable;
  *  - Ventas POS = facturas tipo "pos" pagadas. Los alquileres (eventos) se
  *    informan aparte y no se mezclan con las cifras POS ni con el arqueo.
  *  - Fecha de referencia = fecha de cobro (pagada_at). Para facturas históricas
- *    sin fecha de cobro registrada se usa la fecha de creación, y se marca
- *    "no disponible" en el detalle (no se usa updated_at ni se inventa).
+ *    sin fecha de cobro registrada se usa la fecha de creación y, si tampoco
+ *    existe, la fecha del pedido (sin hora). El origen de la fecha se informa en
+ *    pantalla y en el CSV: una fecha estimada nunca se presenta como fecha de
+ *    cobro real (no se usa updated_at ni se inventa). Ninguna venta pagada queda
+ *    fuera de los reportes por no tener fecha de cobro.
+ *  - Inconsistencias previas entre total, métodos de pago y cambio se informan
+ *    (no se corrigen).
  *  - Filtro por turno: facturas cobradas en ese turno (apertura_caja_id), útil
  *    para turnos nocturnos que cruzan la medianoche.
  *  - Rangos en la zona horaria de la aplicación (America/Bogota), con el día
@@ -39,7 +44,14 @@ final class ReporteVentas
     public const NO_DISPONIBLE = 'No disponible';
 
     /** SQL de la fecha de referencia (cobro, o creación si no hay registro). */
-    public const FECHA_SQL = 'COALESCE(facturas.pagada_at, facturas.created_at)';
+    public const FECHA_SQL = 'COALESCE(facturas.pagada_at, facturas.created_at, CAST(facturas.fecha AS DATETIME))';
+
+    /** Origen de la fecha de referencia. */
+    public const ORIGEN_COBRO = 'Cobro registrado';
+
+    public const ORIGEN_CREACION = 'Estimada: creación del pedido (cobro sin fecha registrada)';
+
+    public const ORIGEN_FECHA = 'Estimada: fecha del pedido sin hora (cobro sin fecha registrada)';
 
     public const PERIODOS = ['diario', 'semanal', 'mensual', 'anual'];
 
@@ -235,7 +247,9 @@ final class ReporteVentas
      */
     public function afluencia(): array
     {
+        // Solo registros con hora real (cobro o creación); los que solo tienen fecha no se ubican en una hora
         $conteo = $this->facturas()
+            ->where(fn ($q) => $q->whereNotNull('facturas.pagada_at')->orWhereNotNull('facturas.created_at'))
             ->select(DB::raw('HOUR('.self::FECHA_SQL.') as hora'), DB::raw('COUNT(*) as cantidad'))
             ->groupBy(DB::raw('HOUR('.self::FECHA_SQL.')'))
             ->pluck('cantidad', 'hora')
@@ -303,6 +317,82 @@ final class ReporteVentas
         }
 
         return $valor;
+    }
+
+    /** Origen de la fecha de referencia de una factura. */
+    public static function origenFecha(object $factura): string
+    {
+        return $factura->pagada_at ? self::ORIGEN_COBRO : ($factura->created_at ? self::ORIGEN_CREACION : self::ORIGEN_FECHA);
+    }
+
+    /** Fecha de referencia (cobro, creación o fecha del pedido) en texto. */
+    public static function fechaReferencia(object $factura): string
+    {
+        if ($factura->pagada_at || $factura->created_at) {
+            return self::fechaODato($factura->pagada_at ?: $factura->created_at);
+        }
+
+        return $factura->fecha ? Carbon::parse($factura->fecha)->format('Y-m-d').' (sin hora)' : self::NO_DISPONIBLE;
+    }
+
+    /**
+     * Inconsistencias registradas (no se corrigen) por factura del filtro:
+     * métodos sin valor, sin métodos, o pagos - cambio distinto del total.
+     *
+     * @return array<int, string> factura_id => descripción
+     */
+    public function inconsistencias(string $tipo = 'pos'): array
+    {
+        $pagos = DB::table('metodos_pago')
+            ->select('factura_id', DB::raw('COALESCE(SUM(valor), 0) as pagado'), DB::raw('SUM(CASE WHEN valor IS NULL THEN 1 ELSE 0 END) as nulos'), DB::raw('COUNT(*) as metodos'))
+            ->groupBy('factura_id');
+
+        $resultado = [];
+        foreach ($this->facturas($tipo)->leftJoinSub($pagos, 'p', 'p.factura_id', '=', 'facturas.id')
+            ->get(['facturas.id', 'facturas.monto_total', 'facturas.cambio', 'p.pagado', 'p.nulos', 'p.metodos']) as $f) {
+            $total = Dinero::desdeBaseDeDatos($f->monto_total);
+            $cambio = Dinero::desdeBaseDeDatos($f->cambio);
+            $pagado = Dinero::desdeBaseDeDatos($f->pagado);
+            $notas = [];
+            if ((int) $f->metodos === 0) {
+                if ($total > 0) {
+                    $notas[] = 'Sin métodos de pago registrados';
+                }
+            } else {
+                if ((int) $f->nulos > 0) {
+                    $notas[] = 'Método de pago sin valor registrado';
+                }
+                if ($pagado - $cambio !== $total) {
+                    $notas[] = 'Pagos - cambio ('.Dinero::formato($pagado - $cambio).') distinto del total ('.Dinero::formato($total).')';
+                }
+            }
+            if ($notas !== []) {
+                $resultado[(int) $f->id] = implode('; ', $notas);
+            }
+        }
+
+        return $resultado;
+    }
+
+    /**
+     * Calidad de los datos del filtro: registros históricos sin datos comprobados.
+     *
+     * @return array{sin_fecha_cobro:int, sin_hora:int, sin_turno:int, sin_cajero:int, inconsistentes:int}
+     */
+    public function calidadDatos(): array
+    {
+        $fila = $this->facturas()->selectRaw('SUM(CASE WHEN facturas.pagada_at IS NULL THEN 1 ELSE 0 END) as sin_fecha_cobro,
+            SUM(CASE WHEN facturas.pagada_at IS NULL AND facturas.created_at IS NULL THEN 1 ELSE 0 END) as sin_hora,
+            SUM(CASE WHEN facturas.apertura_caja_id IS NULL THEN 1 ELSE 0 END) as sin_turno,
+            SUM(CASE WHEN facturas.cobrado_por IS NULL THEN 1 ELSE 0 END) as sin_cajero')->first();
+
+        return [
+            'sin_fecha_cobro' => (int) ($fila->sin_fecha_cobro ?? 0),
+            'sin_hora' => (int) ($fila->sin_hora ?? 0),
+            'sin_turno' => (int) ($fila->sin_turno ?? 0),
+            'sin_cajero' => (int) ($fila->sin_cajero ?? 0),
+            'inconsistentes' => count($this->inconsistencias()),
+        ];
     }
 
     /** Fecha legible o "No disponible". */

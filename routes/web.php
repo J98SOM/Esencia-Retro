@@ -826,6 +826,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'categories' => $categories,
             'totalCategorySum' => $categories->sum('total'),
             'cajasCerradas' => $reporte->cierres(),
+            'calidadDatos' => $reporte->calidadDatos(),
         ]);
     })->middleware('permiso:reportes.ver')->name('reportes');
 
@@ -865,10 +866,12 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'Expires' => '0',
         ];
 
-        $columnas = ['ID Pedido', 'Nro. Orden', 'Creado', 'Cobrado', 'Turno de caja', 'Mesa', 'Estatus', 'Cant. Productos',
-            'Monto Total', 'Efectivo recibido', 'Cambio', 'Efectivo neto', 'Tarjeta', 'QR', 'Tomado por', 'Cobrado por'];
+        // Las fechas estimadas (históricas sin fecha de cobro) se identifican como tales
+        $columnas = ['ID Pedido', 'Nro. Orden', 'Creado', 'Cobrado', 'Fecha de referencia', 'Origen de la fecha', 'Turno de caja', 'Mesa', 'Estatus', 'Cant. Productos',
+            'Monto Total', 'Efectivo recibido', 'Cambio', 'Efectivo neto', 'Tarjeta', 'QR', 'Tomado por', 'Cobrado por', 'Observaciones'];
+        $inconsistencias = $reporte->inconsistencias();
 
-        $callback = function () use ($facturas, $columnas, $cantidades, $pagos, $R) {
+        $callback = function () use ($facturas, $columnas, $cantidades, $pagos, $R, $inconsistencias) {
             $file = fopen('php://output', 'w');
             fprintf($file, chr(0xEF).chr(0xBB).chr(0xBF)); // BOM UTF-8 para Excel
             fputcsv($file, $columnas, ';');
@@ -883,6 +886,8 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
                     $f->numero_orden ?? 'N/A',
                     $R::fechaODato($f->created_at),
                     $R::fechaODato($f->pagada_at),
+                    $R::fechaReferencia($f),
+                    $R::origenFecha($f),
                     $f->apertura_caja_id ? '#'.$f->apertura_caja_id : $R::NO_DISPONIBLE,
                     $f->mesa_nombre ?? ($f->mesa_id ? 'Mesa '.$f->mesa_id : 'Venta directa'),
                     $f->estatus,
@@ -895,6 +900,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
                     $dec($p['qr'] ?? 0),
                     $f->tomado_por ?? $R::NO_DISPONIBLE,
                     $f->cobrado_por_nombre ?? $R::NO_DISPONIBLE,
+                    $inconsistencias[$f->id] ?? '',
                 ]), ';');
             }
 

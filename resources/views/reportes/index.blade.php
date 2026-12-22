@@ -60,9 +60,20 @@
     @endif
     <p class="mb-6 text-xs text-slate-400">
         Filtro: <span class="font-bold text-white">{{ $etiquetaFiltro }}</span>.
-        Ventas POS por fecha de cobro (las facturas antiguas sin fecha de cobro registrada usan su fecha de creación).
+        Ventas POS por fecha de cobro. Las facturas antiguas sin fecha de cobro registrada se ubican por su fecha de creación
+        (o por la fecha del pedido si tampoco la tienen) y se identifican como fecha estimada en el CSV.
         Los alquileres se informan aparte y no entran en el arqueo de caja.
     </p>
+    @php $cd = $calidadDatos ?? []; @endphp
+    @if(array_sum($cd) > 0)
+        <div class="mb-6 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs space-y-1" role="note">
+            <p class="font-bold text-amber-100">Datos históricos sin comprobar en este filtro (se informan, no se corrigen):</p>
+            @if($cd['sin_fecha_cobro'] ?? 0)<p>{{ $cd['sin_fecha_cobro'] }} venta(s) sin fecha de cobro registrada: su fecha es estimada (creación del pedido@if($cd['sin_hora'] ?? 0); {{ $cd['sin_hora'] }} solo con la fecha, sin hora, y no aparecen en la afluencia por hora@endif).</p>@endif
+            @if($cd['sin_turno'] ?? 0)<p>{{ $cd['sin_turno'] }} venta(s) sin turno de caja registrado: no se asignan a ningún turno.</p>@endif
+            @if($cd['sin_cajero'] ?? 0)<p>{{ $cd['sin_cajero'] }} venta(s) sin responsable del cobro registrado ("No disponible").</p>@endif
+            @if($cd['inconsistentes'] ?? 0)<p>{{ $cd['inconsistentes'] }} venta(s) con diferencias entre el total y los métodos de pago registrados; el detalle está en la columna "Observaciones" del CSV.</p>@endif
+        </div>
+    @endif
 
     <!-- Key Metrics Bento Grid -->
     <section class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-10">

@@ -7,7 +7,7 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Auditoría de SOLO LECTURA de datos históricos inconsistentes (etapa 04).
+ * Auditoría de SOLO LECTURA de datos históricos inconsistentes (etapas 04 y 04.1).
  *
  * No modifica, renumera ni corrige nada: solo informa, para que cada caso se
  * revise y, si corresponde, se trate con un proceso formal autorizado.
@@ -80,6 +80,57 @@ class AuditarIntegridad extends Command
             ->whereNotNull('producto_id')
             ->whereNotExists(fn ($q) => $q->from('productos')->whereColumn('productos.id', 'productosxfactura.producto_id'))
             ->pluck('id');
+
+        // ---- Etapa 04.1 ------------------------------------------------------
+
+        $hallazgos['Pagadas sin fecha de cobro ni de creación (solo fecha del pedido, sin hora)'] = DB::table('facturas')
+            ->whereIn($pagada, EstadoFactura::PAGADA)->whereNull('pagada_at')->whereNull('created_at')->pluck('id');
+
+        $hallazgos['Pagadas sin responsable del cobro registrado (históricas)'] = DB::table('facturas')
+            ->whereIn($pagada, EstadoFactura::PAGADA)->whereNull('cobrado_por')->pluck('id');
+
+        $hallazgos['Pedidos pendientes con unidades vendidas antes del libro de inventario'] = DB::table('productosxfactura')
+            ->join('facturas', 'facturas.id', '=', 'productosxfactura.factura_id')
+            ->whereNotIn($pagada, EstadoFactura::PAGADA)
+            ->where(fn ($q) => $q->where('productosxfactura.cantidad_sin_trazabilidad', '>', 0)
+                ->orWhereExists(fn ($e) => $e->from('petaco_productos')->whereColumn('petaco_productos.productosxfactura_id', 'productosxfactura.id')
+                    ->where('petaco_productos.cantidad_sin_trazabilidad', '>', 0)))
+            ->pluck('facturas.id');
+
+        $hallazgos['Conciliaciones de inventario pendientes (inventario:conciliaciones)'] = DB::table('conciliaciones_inventario')
+            ->where('estado', 'pendiente')->pluck('id');
+
+        $hallazgos['Insumos cuyo stock no coincide con su libro de movimientos'] = DB::table('inventarios')
+            ->leftJoin('movimientos_inventario', 'movimientos_inventario.inventario_id', '=', 'inventarios.id')
+            ->groupBy('inventarios.id', 'inventarios.stock_inicial')
+            ->havingRaw('COALESCE(SUM(movimientos_inventario.cantidad), 0) <> inventarios.stock_inicial')
+            ->pluck('inventarios.id');
+
+        $hallazgos['Movimientos de inventario de insumos inexistentes'] = DB::table('movimientos_inventario')
+            ->whereNotExists(fn ($q) => $q->from('inventarios')->whereColumn('inventarios.id', 'movimientos_inventario.inventario_id'))
+            ->pluck('id');
+
+        $hallazgos['Productos activos con precio negativo o fuera de rango'] = DB::table('productos')
+            ->whereNull('archivado_at')
+            ->where(fn ($q) => $q->where('precio', '<', 0)->orWhere('precio', '>', 99999999.99))
+            ->pluck('id');
+
+        $hallazgos['Pedidos pendientes con precios o cantidades no válidos'] = DB::table('productosxfactura')
+            ->join('facturas', 'facturas.id', '=', 'productosxfactura.factura_id')
+            ->whereNotIn($pagada, EstadoFactura::PAGADA)
+            ->where(fn ($q) => $q->where('productosxfactura.precio_unitario', '<', 0)->orWhere('productosxfactura.cantidad', '<=', 0))
+            ->pluck('facturas.id');
+
+        $hallazgos['Pedidos pendientes en mesas archivadas'] = DB::table('facturas')
+            ->join('mesas', 'mesas.id', '=', 'facturas.mesa_id')
+            ->whereNotNull('mesas.archivado_at')->whereNotIn($pagada, EstadoFactura::PAGADA)
+            ->pluck('facturas.id');
+
+        $hallazgos['Pedidos pendientes con productos archivados'] = DB::table('productosxfactura')
+            ->join('facturas', 'facturas.id', '=', 'productosxfactura.factura_id')
+            ->join('productos', 'productos.id', '=', 'productosxfactura.producto_id')
+            ->whereNotNull('productos.archivado_at')->whereNotIn($pagada, EstadoFactura::PAGADA)
+            ->pluck('facturas.id');
 
         $this->info('Auditoría de integridad (solo lectura) sobre la base "'.DB::connection()->getDatabaseName().'"');
         $filas = [];

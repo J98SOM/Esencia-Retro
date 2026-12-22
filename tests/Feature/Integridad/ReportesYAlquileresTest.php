@@ -15,6 +15,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\Feature\Seguridad\ConUsuariosPorRol;
+use App\Support\Reportes\ReporteVentas;
 use Tests\TestCase;
 
 /**
@@ -105,12 +106,15 @@ class ReportesYAlquileresTest extends TestCase
         // CSV: mismas facturas y mismos importes
         $csv = $this->get('/admin/reportes/exportar?periodo=diario')->assertOk()->streamedContent();
         $filas = array_map(fn ($l) => str_getcsv($l, ';'), array_values(array_filter(explode("\n", trim(substr($csv, 3))))));
-        $this->assertSame('Efectivo neto', $filas[0][11]);
+        $c = array_flip($filas[0]); // columnas por nombre (etapa 04.1 agregó columnas)
+        $this->assertArrayHasKey('Efectivo neto', $c);
         $this->assertCount(3, $filas); // encabezado + 2 ventas POS (sin pendiente ni alquiler)
-        $this->assertSame(210000.0, array_sum(array_map(fn ($f) => (float) $f[8], array_slice($filas, 1))));
-        $this->assertSame(140000.0, array_sum(array_map(fn ($f) => (float) $f[11], array_slice($filas, 1))));
-        $this->assertSame(['70000.00', '100000.00', '30000.00', '70000.00'], [$filas[1][8], $filas[1][9], $filas[1][10], $filas[1][11]]);
-        $this->assertSame('#'.$turno->id, $filas[1][4]);
+        $this->assertSame(210000.0, array_sum(array_map(fn ($f) => (float) $f[$c['Monto Total']], array_slice($filas, 1))));
+        $this->assertSame(140000.0, array_sum(array_map(fn ($f) => (float) $f[$c['Efectivo neto']], array_slice($filas, 1))));
+        $this->assertSame(['70000.00', '100000.00', '30000.00', '70000.00'], [$filas[1][$c['Monto Total']], $filas[1][$c['Efectivo recibido']], $filas[1][$c['Cambio']], $filas[1][$c['Efectivo neto']]]);
+        $this->assertSame('#'.$turno->id, $filas[1][$c['Turno de caja']]);
+        $this->assertSame(ReporteVentas::ORIGEN_COBRO, $filas[1][$c['Origen de la fecha']]);
+        $this->assertSame('', $filas[1][$c['Observaciones']]);
 
         // El reporte por turno coincide con el cierre
         $this->reporte(['turno_id' => $turno->id])
@@ -201,7 +205,7 @@ class ReportesYAlquileresTest extends TestCase
         $r->assertSee('No disponible');
 
         $csv = $this->get('/admin/reportes/exportar')->streamedContent();
-        $personalCsv = array_map(fn ($l) => array_slice(str_getcsv($l, ';'), 14, 2), array_slice(array_values(array_filter(explode("\n", trim($csv)))), 1));
+        $personalCsv = array_map(fn ($l) => array_slice(str_getcsv($l, ';'), 16, 2), array_slice(array_values(array_filter(explode("\n", trim($csv)))), 1));
         $this->assertContains([$mesero->name, $cocina->name], $personalCsv);
         $this->assertContains(['No disponible', 'No disponible'], $personalCsv);
     }
