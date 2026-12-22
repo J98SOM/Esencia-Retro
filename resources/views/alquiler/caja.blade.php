@@ -190,6 +190,13 @@
                 <button type="button" id="btn-verificar-pendiente" class="mt-3 px-4 py-2 rounded-lg bg-amber-500 text-black font-black text-sm">Verificar venta</button>
             </div>
 
+            {{-- Cobros de mesa del usuario de esta sesión cuyo resultado no se confirmó --}}
+            <div id="caja-cobros-mesa" class="hidden mb-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-sm font-semibold" role="alert" aria-live="polite">
+                <p class="font-black mb-2">Cobros de mesa sin confirmar</p>
+                <p class="text-xs mb-3">Verifícalos antes de volver a cobrar esas mesas: se reenvían con los mismos datos y, si ya se registraron, no se cobran dos veces.</p>
+                <ul id="caja-cobros-mesa-lista" class="space-y-2"></ul>
+            </div>
+
             <div id="caja-aviso" class="hidden mb-4 p-4 rounded-xl bg-error/10 border border-error/30 text-red-300 text-sm font-semibold" role="alert" aria-live="assertive"></div>
 
             <!-- Resultado confirmado por el servidor -->

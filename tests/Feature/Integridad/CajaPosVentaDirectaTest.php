@@ -671,6 +671,112 @@ class CajaPosVentaDirectaTest extends TestCase
         $this->assertSame(1, PetacoProducto::count());
     }
 
+    // ---- 6. Operaciones pendientes y aislamiento entre usuarios -----------------------------------
+
+    public function test_cobro_de_mesa_registrado_no_lo_reenvia_otro_usuario_y_el_original_lo_verifica(): void
+    {
+        $turno = $this->turno();
+        $mesa = $this->mesaNormal();
+        $this->actingAs($this->cajero);
+        $this->agregarAMesa($mesa, [$this->hamburguesa->id => 1]);
+        $factura = Factura::where('mesa_id', $mesa->id)->firstOrFail();
+        $movimientos = DB::table('movimientos_inventario')->count();
+        $cobro = ['monto_efectivo' => 20000, 'factura_id' => $factura->id, 'idempotency_key' => $this->claveUnica(),
+            'total_esperado' => '20000.00', 'turno_id' => $turno->id, 'huella_pedido' => PedidoPos::huella($factura)];
+        $pagar = fn () => $this->postJson("/admin/mesas/{$mesa->id}/checkout/pay", $cobro, ['X-Requested-With' => 'XMLHttpRequest']);
+
+        $pagar()->assertOk()->assertJsonPath('repetida', false); // la respuesta "se perdió"
+
+        // Otro usuario reenvía la misma operación: no se ejecuta ni revela el resultado
+        $this->actingAs($this->cocina());
+        $ajena = $pagar()->assertStatus(422);
+        $this->assertArrayNotHasKey('factura_id', $ajena->json());
+        $this->actingAs($this->admin());
+        $pagar()->assertStatus(422);
+
+        // El usuario original, al volver a iniciar sesión, recibe su propio cobro
+        $this->actingAs($this->cajero);
+        $pagar()->assertOk()->assertJsonPath('repetida', true)->assertJsonPath('factura_id', $factura->id);
+
+        $this->assertSame(1, Factura::count());
+        $this->assertSame(1, MetodoPago::count());
+        $this->assertSame($movimientos, DB::table('movimientos_inventario')->count());
+        $this->assertSame($this->cajero->id, $factura->fresh()->cobrado_por);
+    }
+
+    public function test_cobro_de_mesa_que_nunca_llego_no_se_duplica_si_otro_usuario_cobra_la_mesa(): void
+    {
+        $turno = $this->turno();
+        $mesa = $this->mesaNormal();
+        $this->actingAs($this->cajero);
+        $this->agregarAMesa($mesa, [$this->hamburguesa->id => 1]);
+        $factura = Factura::where('mesa_id', $mesa->id)->firstOrFail();
+        $base = ['monto_efectivo' => 20000, 'factura_id' => $factura->id, 'total_esperado' => '20000.00',
+            'turno_id' => $turno->id, 'huella_pedido' => PedidoPos::huella($factura)];
+        $claveDeA = $this->claveUnica(); // el cobro de A nunca llegó al servidor
+
+        // B cobra la mesa con su propia operación
+        $otro = $this->cocina();
+        $this->actingAs($otro)->postJson("/admin/mesas/{$mesa->id}/checkout/pay", $base + ['idempotency_key' => $this->claveUnica()],
+            ['X-Requested-With' => 'XMLHttpRequest'])->assertOk();
+
+        // A verifica después su operación pendiente: se rechaza, no se cobra dos veces
+        $this->actingAs($this->cajero)->postJson("/admin/mesas/{$mesa->id}/checkout/pay", $base + ['idempotency_key' => $claveDeA],
+            ['X-Requested-With' => 'XMLHttpRequest'])->assertStatus(409);
+
+        $this->assertSame(1, MetodoPago::count());
+        $this->assertSame($otro->id, $factura->fresh()->cobrado_por);
+        $this->assertSame(1, DB::table('operaciones_idempotentes')->count());
+    }
+
+    public function test_venta_directa_pendiente_no_la_reenvia_otro_usuario_y_el_original_la_verifica(): void
+    {
+        $this->turno();
+        $this->actingAs($this->cajero);
+        $clave = $this->claveUnica();
+        $original = $this->vender($this->ventaBasica(), $clave)->assertOk(); // la respuesta "se perdió"
+
+        $this->actingAs($this->cocina());
+        $this->assertArrayNotHasKey('factura_id', $this->vender($this->ventaBasica(), $clave)->assertStatus(422)->json());
+        $this->actingAs($this->admin());
+        $this->vender($this->ventaBasica(), $clave)->assertStatus(422);
+
+        $this->actingAs($this->cajero);
+        $this->vender($this->ventaBasica(), $clave)->assertOk()
+            ->assertJsonPath('repetida', true)->assertJsonPath('factura_id', $original->json('factura_id'));
+        $this->assertSame(1, Factura::count());
+        $this->assertSame(8, (int) $this->pan->fresh()->stock_inicial);
+        $this->assertSame(2, DB::table('movimientos_inventario')->count());
+    }
+
+    public function test_las_operaciones_pendientes_del_navegador_se_guardan_por_usuario(): void
+    {
+        $this->turno();
+        $mesa = $this->mesaNormal();
+        $this->actingAs($this->cajero);
+        $this->agregarAMesa($mesa, [$this->hamburguesa->id => 1]);
+
+        // El cobro de mesa usa el módulo de cobros pendientes (clave por usuario y factura)
+        $html = $this->get("/admin/mesas/{$mesa->id}/checkout")->assertOk()->getContent();
+        $this->assertStringContainsString('const usuarioId = '.$this->cajero->id.';', $html);
+        $this->assertStringNotContainsString("'esencia.cobroMesaPendiente.' + (campoFactura", $html);
+        $this->assertStringNotContainsString('sessionStorage.setItem', $html);
+        $vista = file_get_contents(resource_path('views/checkout/index.blade.php'));
+        $this->assertStringContainsString("'resources/js/cobros-pendientes.js'", $vista);
+        $this->assertStringContainsString("'resources/js/cobros-pendientes.js'", file_get_contents(base_path('vite.config.js')));
+
+        $modulo = file_get_contents(resource_path('js/cobros-pendientes.js'));
+        $this->assertStringContainsString('`${PREFIJO}${usuarioId}.${facturaId}`', $modulo);
+        $this->assertStringContainsString('entero(registro.usuario) !== entero(usuarioId)', $modulo);
+        $this->assertStringNotContainsString("CAMPOS = ['_token'", $modulo);
+
+        // La venta directa conserva su clave por usuario y además comprueba el usuario guardado
+        $caja = file_get_contents(resource_path('js/pages/caja.js'));
+        $this->assertStringContainsString('`esencia.caja.ventaPendiente.${cfg.usuarioId}`', $caja);
+        $this->assertStringContainsString('Number(op.usuario) === Number(cfg.usuarioId)', $caja);
+        $this->assertSame($this->cajero->id, $this->configDeCaja()['usuarioId']);
+    }
+
     // ---------------------------------------------------------------------------------------------
 
     /** Configuración JSON que la pantalla de caja entrega a resources/js/pages/caja.js. */

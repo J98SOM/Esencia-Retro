@@ -6,7 +6,7 @@
     <title>Checkout - Esencia Retro</title>
     <link rel="icon" type="image/png" href="{{ asset('img/icon.png') }}">
     {{-- Recibos POS: ancho de rollo preferido (58/80 mm) y apertura segura de la ventana --}}
-    @vite('resources/js/pos-printer.js')
+    @vite(['resources/js/pos-printer.js', 'resources/js/cobros-pendientes.js'])
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet"/>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
@@ -443,55 +443,73 @@
             }
 
             /*
-             * Cobro con resultado desconocido (sin respuesta del servidor): se guarda en
-             * esta pestaña con su clave y montos. Mientras no se conozca el resultado,
-             * los montos quedan bloqueados y el reintento (incluso tras recargar) usa la
-             * MISMA clave y los MISMOS datos: si ya se había registrado, no se duplica.
+             * Cobro con resultado desconocido (sin respuesta del servidor): se guarda con su
+             * clave y TODOS sus datos, asociado al usuario de la sesión y a esta factura
+             * (resources/js/cobros-pendientes.js). Mientras no se conozca el resultado, los
+             * montos quedan bloqueados y el reintento (incluso tras recargar o volver a
+             * iniciar sesión) reenvía la MISMA clave y los MISMOS datos: si ya se había
+             * registrado, no se duplica. Otro usuario en este navegador no lo ve ni lo
+             * reenvía.
              */
+            const CP = window.CobrosPendientes || null;
+            const usuarioId = @json(auth()->id());
+            const mesaNombre = @json($mesa->nombre);
             const campoClave = checkoutForm ? checkoutForm.querySelector('input[name="idempotency_key"]') : null;
             const campoFactura = checkoutForm ? checkoutForm.querySelector('input[name="factura_id"]') : null;
-            const llavePendiente = 'esencia.cobroMesaPendiente.' + (campoFactura ? campoFactura.value : '');
-            function leerPendiente() {
-                try { return JSON.parse(sessionStorage.getItem(llavePendiente) || 'null'); } catch (err) { return null; }
-            }
-            function guardarPendiente(pendiente) {
-                try { sessionStorage.setItem(llavePendiente, JSON.stringify(pendiente)); } catch (err) {}
-            }
-            function olvidarPendiente() {
-                try { sessionStorage.removeItem(llavePendiente); } catch (err) {}
-                [inputEfectivo, inputTarjeta, inputQr].forEach(i => { i.readOnly = false; });
-            }
+            const facturaId = campoFactura ? campoFactura.value : '';
+            // Clave propia de esta pantalla (se repone si se descarta un cobro pendiente)
+            const claveOriginal = campoClave ? campoClave.value : '';
+            const tokenCsrf = () => (checkoutForm && checkoutForm.querySelector('input[name="_token"]')?.value)
+                || document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+            const fmt = (v) => v ? new Intl.NumberFormat('es-CO').format(v) : '';
+            let pendiente = null;
+
             function bloquearMontos() {
                 [inputEfectivo, inputTarjeta, inputQr].forEach(i => { i.readOnly = true; });
             }
-            const pendienteGuardado = leerPendiente();
-            if (checkoutForm && pendienteGuardado && pendienteGuardado.clave) {
-                campoClave.value = pendienteGuardado.clave;
-                const fmt = (v) => v ? new Intl.NumberFormat('es-CO').format(v) : '';
-                inputEfectivo.value = fmt(pendienteGuardado.efectivo);
-                inputTarjeta.value = fmt(pendienteGuardado.tarjeta);
-                inputQr.value = fmt(pendienteGuardado.qr);
+            function olvidarPendiente() {
+                if (CP) CP.olvidarCobroPendiente(usuarioId, facturaId);
+                pendiente = null;
+                if (campoClave) campoClave.value = claveOriginal;
+                [inputEfectivo, inputTarjeta, inputQr].forEach(i => { i.readOnly = false; });
+            }
+
+            if (CP && CP.descartarCobrosAntiguos() > 0) {
+                mostrarAviso('Se descartó, sin reenviarlo, un cobro sin confirmar guardado por una versión anterior de esta pantalla. Antes de cobrar, comprueba en Caja que esta mesa no figure ya como cobrada.');
+            }
+            pendiente = (CP && checkoutForm) ? CP.leerCobroPendiente(usuarioId, facturaId) : null;
+            if (pendiente) {
+                campoClave.value = pendiente.campos.idempotency_key;
+                inputEfectivo.value = fmt(pendiente.montos?.efectivo);
+                inputTarjeta.value = fmt(pendiente.montos?.tarjeta);
+                inputQr.value = fmt(pendiente.montos?.qr);
                 updateChange();
                 bloquearMontos();
-                mostrarAviso('Hay un cobro de este pedido cuyo resultado no se pudo confirmar. Pulsa "Finalizar pago" para verificarlo con los mismos montos: si ya se registró, no se cobrará dos veces.');
+                mostrarAviso('Tienes un cobro de este pedido cuyo resultado no se pudo confirmar. Pulsa "Finalizar pago" para verificarlo con los mismos montos: si ya se registró, no se cobrará dos veces.');
             }
 
             if (checkoutForm) {
                 checkoutForm.addEventListener('submit', async function(e) {
                     e.preventDefault();
-
-                    const valEfectivo = parseAmount(inputEfectivo.value);
-                    const valTarjeta = parseAmount(inputTarjeta.value);
-                    const valQr = parseAmount(inputQr.value);
-                    const received = valEfectivo + valTarjeta + valQr;
-
-                    if (received < total) {
-                        mostrarAviso('El monto recibido es menor al total a pagar.');
+                    if (!CP) {
+                        mostrarAviso('No se cargó el módulo de cobro. Recarga la página antes de cobrar.');
                         return;
                     }
-                    if (valTarjeta + valQr > total) {
-                        mostrarAviso('Tarjeta y QR no pueden superar el total: el cambio solo se entrega en efectivo.');
-                        return;
+
+                    if (!pendiente) {
+                        const valEfectivo = parseAmount(inputEfectivo.value);
+                        const valTarjeta = parseAmount(inputTarjeta.value);
+                        const valQr = parseAmount(inputQr.value);
+                        const received = valEfectivo + valTarjeta + valQr;
+
+                        if (received < total) {
+                            mostrarAviso('El monto recibido es menor al total a pagar.');
+                            return;
+                        }
+                        if (valTarjeta + valQr > total) {
+                            mostrarAviso('Tarjeta y QR no pueden superar el total: el cambio solo se entrega en efectivo.');
+                            return;
+                        }
                     }
                     // Evita un segundo envío por doble clic (el servidor además es idempotente)
                     if (checkoutForm.dataset.enviando === '1') {
@@ -501,7 +519,6 @@
                     const botonPagar = checkoutForm.querySelector('button[type="submit"]');
                     if (botonPagar) botonPagar.disabled = true;
                     if (avisoCobro) avisoCobro.classList.add('hidden');
-                    updateChange();
 
                     // La ventana se abre dentro del clic (evita el bloqueo de ventanas
                     // emergentes) pero solo muestra el recibo si el servidor confirma el cobro.
@@ -523,55 +540,74 @@
                         if (botonPagar) botonPagar.disabled = false;
                     };
 
-                    guardarPendiente({ clave: campoClave.value, efectivo: valEfectivo, tarjeta: valTarjeta, qr: valQr });
+                    // El cobro se guarda ANTES de enviarlo (sin el token CSRF)
+                    if (!pendiente) {
+                        updateChange();
+                        const campos = Object.fromEntries(new FormData(checkoutForm).entries());
+                        pendiente = CP.guardarCobroPendiente(usuarioId, {
+                            url: checkoutForm.action,
+                            mesa: @json((int) $mesaId),
+                            mesaNombre,
+                            campos,
+                            montos: { efectivo: parseAmount(inputEfectivo.value), tarjeta: parseAmount(inputTarjeta.value), qr: parseAmount(inputQr.value) },
+                        });
+                        if (!pendiente) {
+                            cerrarVentana();
+                            reactivar();
+                            mostrarAviso('El navegador no permite guardar el cobro antes de enviarlo (almacenamiento local deshabilitado). No se envió nada: habilítalo o usa otro navegador.');
+                            return;
+                        }
+                    }
                     bloquearMontos();
                     showLoader('Procesando pago...');
+                    // Se reenvían EXACTAMENTE los datos guardados (misma clave), con el CSRF actual
+                    const cuerpo = new FormData();
+                    cuerpo.append('_token', tokenCsrf());
+                    Object.entries(pendiente.campos).forEach(([k, v]) => cuerpo.append(k, v));
                     let respuesta = null;
                     let datos = {};
                     try {
                         respuesta = await fetch(checkoutForm.action, {
                             method: 'POST',
-                            body: new FormData(checkoutForm),
+                            body: cuerpo,
                             headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                             credentials: 'same-origin',
                         });
                         datos = await respuesta.json().catch(() => ({}));
                     } catch (err) {
-                        hideLoader();
-                        cerrarVentana();
-                        reactivar();
-                        mostrarAviso('No se pudo confirmar el cobro por un problema de conexión. Los montos quedan bloqueados: vuelve a pulsar "Finalizar pago" para verificarlo. Si ya se había registrado, no se cobrará dos veces.');
-                        return;
+                        respuesta = null;
                     }
                     hideLoader();
-                    if (respuesta.status >= 500) {
-                        // Resultado desconocido: se conserva la misma clave y los mismos montos
-                        cerrarVentana();
-                        reactivar();
-                        mostrarAviso('El servidor no confirmó el cobro (error ' + respuesta.status + '). Vuelve a pulsar "Finalizar pago" para verificarlo con los mismos montos.');
-                        return;
-                    }
-                    olvidarPendiente();
 
-                    if (respuesta.ok && datos && datos.success && datos.factura_id) {
+                    if (respuesta && respuesta.ok && datos && datos.success && datos.factura_id) {
                         const abierto = quiereImprimir ? abrirRecibo(datos.factura_id, ventanaRecibo) : false;
+                        olvidarPendiente();
                         mostrarCobroConfirmado(datos, quiereImprimir, abierto);
                         return;
                     }
 
-                    // Cobro rechazado: no se imprime nada
                     cerrarVentana();
-                    let mensaje = (datos && datos.message) || '';
-                    if (datos && datos.errors) {
-                        const primero = Object.values(datos.errors)[0];
-                        if (Array.isArray(primero) && primero.length) mensaje = primero[0];
-                    }
-                    if (respuesta.status === 419) {
-                        mostrarAviso('La sesión expiró. Recarga la página e inicia sesión de nuevo; el cobro no se registró.');
+                    const estado = respuesta ? respuesta.status : 0;
+                    // Sin respuesta, 5xx, sesión expirada (401/419) o acceso denegado (403): no prueban
+                    // que el cobro no se registró en un envío anterior; se conservan clave y datos.
+                    if (!respuesta || estado >= 500 || [401, 403, 419].includes(estado)) {
+                        reactivar();
+                        if (!respuesta) {
+                            mostrarAviso('No se pudo confirmar el cobro por un problema de conexión. Los montos quedan bloqueados: vuelve a pulsar "Finalizar pago" para verificarlo. Si ya se había registrado, no se cobrará dos veces. Si el pedido deja de aparecer, verifícalo desde Caja.');
+                        } else if (estado === 419 || estado === 401) {
+                            mostrarAviso('La sesión expiró. Recarga la página e inicia sesión: el cobro sigue pendiente de verificación con los mismos montos y no se cobrará dos veces.');
+                        } else if (estado === 403) {
+                            mostrarAviso(CP.mensajeDeRespuesta(datos, 'No tienes acceso a esta mesa.') + ' El cobro sigue pendiente de verificación.');
+                        } else {
+                            mostrarAviso('El servidor no confirmó el cobro (error ' + estado + '). Vuelve a pulsar "Finalizar pago" para verificarlo con los mismos montos.');
+                        }
                         return;
                     }
+
+                    // Cobro rechazado: el servidor confirma que NO se registró; no se imprime nada
+                    olvidarPendiente();
                     reactivar();
-                    mostrarAviso(mensaje || ('El cobro no se registró (error ' + respuesta.status + '). Revisa los datos e inténtalo de nuevo.'));
+                    mostrarAviso(CP.mensajeDeRespuesta(datos, 'El cobro no se registró (error ' + estado + '). Revisa los datos e inténtalo de nuevo.'));
                 });
             }
         });

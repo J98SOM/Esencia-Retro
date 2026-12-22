@@ -11,6 +11,13 @@
  *   envía lo mismo y el servidor devuelve la venta ya registrada en lugar de
  *   duplicarla. Mientras haya una venta con resultado desconocido no se puede
  *   iniciar otra (también tras recargar la página o desde otra pestaña).
+ * - La operación pendiente pertenece al usuario de la sesión (clave de almacenamiento
+ *   y campo "usuario"): otra persona que inicie sesión en el navegador no la ve ni
+ *   la reenvía; el usuario original la recupera al volver a entrar.
+ * - Sesión expirada (401/419) o acceso denegado (403) al verificar NO prueban que la
+ *   venta no se registró: la operación se conserva hasta obtener una respuesta.
+ * - También se listan aquí los cobros de mesa sin confirmar del usuario, para
+ *   verificarlos aunque el pedido ya no aparezca como pendiente.
  * - Solo una venta nueva genera una clave nueva.
  * - El recibo se muestra únicamente con el id de la factura confirmada.
  * - Los nombres de productos se insertan siempre como texto (nunca como HTML).
@@ -23,6 +30,13 @@ import {
     prepararVentana,
     urlRecibo,
 } from '../pos-printer.js';
+import {
+    cobrosPendientesDe,
+    descartarCobrosAntiguos,
+    enviarCobroPendiente,
+    mensajeDeRespuesta,
+    olvidarCobroPendiente,
+} from '../cobros-pendientes.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -89,7 +103,11 @@ function iniciarCaja(cfg) {
             else almacen.setItem(clave, JSON.stringify(valor));
         } catch (e) { /* almacenamiento no disponible */ }
     };
-    const pendiente = () => leerJson(localStorage, CLAVE_PENDIENTE);
+    // Solo se acepta la operación si pertenece al usuario de esta sesión
+    const pendiente = () => {
+        const op = leerJson(localStorage, CLAVE_PENDIENTE);
+        return op && typeof op.clave === 'string' && Number(op.usuario) === Number(cfg.usuarioId) ? op : null;
+    };
     const guardarBorrador = () => escribirJson(sessionStorage, CLAVE_BORRADOR, { lineas, mesa });
 
     function nuevaClave() {
@@ -132,6 +150,8 @@ function iniciarCaja(cfg) {
         ultima: $('caja-ultima'),
         ultimaTexto: $('caja-ultima-texto'),
         reimprimirUltima: $('btn-reimprimir-ultima'),
+        cobrosMesa: $('caja-cobros-mesa'),
+        cobrosMesaLista: $('caja-cobros-mesa-lista'),
     };
     const camposPago = [el.efectivo, el.tarjeta, el.qr];
 
@@ -472,6 +492,7 @@ function iniciarCaja(cfg) {
         if (mesa) invoice.mesa_id = mesa.id;
         return {
             clave: nuevaClave(),
+            usuario: cfg.usuarioId,
             cuerpo: { invoice },
             total,
             montos: m,
@@ -508,13 +529,20 @@ function iniciarCaja(cfg) {
             enviando = false;
         }
 
-        if (!respuesta || respuesta.status >= 500) {
-            // Resultado desconocido: se conserva la operación (misma clave, mismos datos)
+        if (!respuesta || respuesta.status >= 500 || [401, 403, 419].includes(respuesta.status)) {
+            // Resultado desconocido: se conserva la operación (misma clave, mismos datos).
+            // 401/419/403 tampoco prueban nada: la venta pudo registrarse en un envío anterior.
             cerrarVentana(ventana);
             aplicarBloqueo();
-            avisar(respuesta
-                ? `El servidor no confirmó la venta (error ${respuesta.status}). Pulsa "Verificar venta" para reintentarla con los mismos datos.`
-                : 'No se pudo confirmar la venta por un problema de conexión. Pulsa "Verificar venta" cuando vuelva la conexión: no se cobrará dos veces.');
+            if (!respuesta) {
+                avisar('No se pudo confirmar la venta por un problema de conexión. Pulsa "Verificar venta" cuando vuelva la conexión: no se cobrará dos veces.');
+            } else if (respuesta.status === 419 || respuesta.status === 401) {
+                avisar('La sesión expiró. Recarga la pantalla e inicia sesión: la venta sigue pendiente de verificación con los mismos datos y no se duplicará.', 'error', recargar);
+            } else if (respuesta.status === 403) {
+                avisar(mensajeDeRespuesta(datos, 'Acceso denegado.') + ' La venta sigue pendiente de verificación.');
+            } else {
+                avisar(`El servidor no confirmó la venta (error ${respuesta.status}). Pulsa "Verificar venta" para reintentarla con los mismos datos.`);
+            }
             return;
         }
 
@@ -709,6 +737,83 @@ function iniciarCaja(cfg) {
         setTimeout(() => el.buscar.focus(), 50);
     }));
 
+    // ---- Cobros de mesa sin confirmar (del usuario de esta sesión) -------------------------
+    // Se verifican aquí porque, si el cobro sí se registró, el pedido ya no aparece en
+    // "Cobrar mesas". Se reenvía la MISMA clave con los MISMOS datos: el servidor
+    // devuelve el cobro registrado o lo ejecuta una sola vez.
+    function filaCobroMesa(registro) {
+        const fila = document.createElement('li');
+        fila.className = 'p-3 rounded-xl bg-black/20 border border-amber-500/30 space-y-2';
+        fila.dataset.factura = registro.factura;
+        const texto = document.createElement('p');
+        const m = registro.montos || {};
+        const recibido = (Number(m.efectivo) || 0) + (Number(m.tarjeta) || 0) + (Number(m.qr) || 0);
+        const hora = new Date(registro.creado).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' });
+        texto.textContent = `${registro.mesaNombre || 'Mesa'} · pedido #${registro.factura} · recibido $${new Intl.NumberFormat('es-CO').format(recibido)} · iniciado a las ${hora}`;
+        const estado = document.createElement('p');
+        estado.className = 'text-xs';
+        estado.dataset.campo = 'estado';
+        const acciones = document.createElement('div');
+        acciones.className = 'flex flex-wrap gap-2';
+        const boton = document.createElement('button');
+        boton.type = 'button';
+        boton.className = 'px-3 py-1.5 rounded-lg bg-amber-500 text-black font-black text-xs';
+        boton.dataset.accion = 'verificar-cobro-mesa';
+        boton.textContent = 'Verificar cobro';
+        acciones.append(boton);
+        fila.append(texto, estado, acciones);
+
+        boton.addEventListener('click', async () => {
+            boton.disabled = true;
+            estado.textContent = 'Verificando con el servidor...';
+            const r = await enviarCobroPendiente(registro, csrf);
+            if (r.estado === 'confirmado') {
+                olvidarCobroPendiente(cfg.usuarioId, registro.factura);
+                estado.textContent = (r.datos.repetida
+                    ? 'Este cobro ya estaba registrado (no se cobró dos veces).'
+                    : 'Cobro registrado.') + ` Factura #${r.datos.factura_id}.`;
+                fila.dataset.resultado = 'confirmado';
+                boton.hidden = true;
+                const consultar = document.createElement('button');
+                consultar.type = 'button';
+                consultar.className = 'px-3 py-1.5 rounded-lg border border-white/20 text-white font-bold text-xs';
+                consultar.textContent = 'Consultar recibo';
+                consultar.addEventListener('click', () => abrirReciboDe(r.datos.factura_id, false));
+                acciones.append(consultar);
+            } else if (r.estado === 'rechazado') {
+                olvidarCobroPendiente(cfg.usuarioId, registro.factura);
+                fila.dataset.resultado = 'rechazado';
+                estado.textContent = 'El cobro NO se registró: ' + mensajeDeRespuesta(r.datos, `error ${r.status}.`)
+                    + ' Si el pedido sigue pendiente, cóbralo de nuevo desde "Cobrar mesas".';
+                boton.hidden = true;
+            } else {
+                boton.disabled = false;
+                estado.textContent = r.status === 0
+                    ? 'Sin conexión: no se pudo verificar. Inténtalo de nuevo; no se cobrará dos veces.'
+                    : (r.status === 419 || r.status === 401)
+                        ? 'La sesión expiró: recarga e inicia sesión para verificarlo.'
+                        : r.status === 403
+                            ? mensajeDeRespuesta(r.datos, 'Acceso denegado.') + ' El cobro sigue pendiente de verificación.'
+                            : `El servidor no respondió (error ${r.status}). Inténtalo de nuevo.`;
+            }
+        });
+        return fila;
+    }
+
+    function mostrarCobrosMesaPendientes() {
+        if (!el.cobrosMesa) return;
+        const antiguos = descartarCobrosAntiguos();
+        const lista = cobrosPendientesDe(cfg.usuarioId);
+        el.cobrosMesaLista.replaceChildren(...lista.map(filaCobroMesa));
+        if (antiguos) {
+            const aviso = document.createElement('li');
+            aviso.className = 'text-xs';
+            aviso.textContent = 'Se descartó, sin reenviarlo, un cobro de mesa sin confirmar guardado por una versión anterior. Revisa en "Cobrar mesas" y en el arqueo que no esté ya cobrado antes de volver a cobrarlo.';
+            el.cobrosMesaLista.append(aviso);
+        }
+        el.cobrosMesa.classList.toggle('hidden', !lista.length && !antiguos);
+    }
+
     // ---- Estado inicial -------------------------------------------------------------------
     const borrador = leerJson(sessionStorage, CLAVE_BORRADOR);
     if (cfg.precarga) {
@@ -736,4 +841,5 @@ function iniciarCaja(cfg) {
     if (cfg.avisoPrecarga) avisar(cfg.avisoPrecarga, 'info');
     renderizar();
     mostrarUltima();
+    mostrarCobrosMesaPendientes();
 }

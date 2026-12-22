@@ -13,6 +13,7 @@ export default defineConfig({
                 // Caja POS: venta directa y recibos (ver resources/views/alquiler/caja.blade.php)
                 'resources/js/pages/caja.js',
                 'resources/js/pos-printer.js',
+                'resources/js/cobros-pendientes.js',
             ],
             refresh: true,
         }),
