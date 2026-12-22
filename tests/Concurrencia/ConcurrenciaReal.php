@@ -21,6 +21,27 @@ trait ConcurrenciaReal
     /** Tablas que nunca se truncan (estructura de migraciones). */
     protected $exceptTables = ['migrations'];
 
+    /**
+     * Filas de referencia que crean las migraciones (no son datos de negocio).
+     * El truncado las borraba y las pruebas de concurrencia corrían en un estado
+     * que la aplicación real no tiene: sin fila de secuencia, cada primera venta
+     * creaba la fila del tipo y varias ventas simultáneas competían por crearla
+     * (origen del interbloqueo 1213 de ConcurrenciaEtapa041Test). La rama de la
+     * fila ausente se prueba aparte, a propósito, en ConcurrenciaConsecutivosTest.
+     */
+    protected function sembrarEstadoDeMigraciones(): void
+    {
+        foreach (['pos', 'evento'] as $tipo) { // igual que 2026_12_21_100200_create_secuencias_factura_table
+            DB::table('secuencias_factura')->insertOrIgnore(['tipo' => $tipo, 'ultimo' => 0, 'created_at' => now(), 'updated_at' => now()]);
+        }
+    }
+
+    /** Hook de DatabaseTruncation: después de truncar, el estado de las migraciones. */
+    protected function afterTruncatingDatabase(): void
+    {
+        $this->sembrarEstadoDeMigraciones();
+    }
+
     protected function setUpConcurrenciaReal(): void
     {
         if (config('database.default') !== 'mysql') {
@@ -38,6 +59,7 @@ trait ConcurrenciaReal
                 }
             }
             DB::statement('SET FOREIGN_KEY_CHECKS=1');
+            $this->sembrarEstadoDeMigraciones();
         });
     }
 
