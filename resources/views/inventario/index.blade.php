@@ -28,6 +28,14 @@
     </div>
 @endif
 
+@if(session('error'))
+    <div class="px-8 mt-4">
+        <div class="p-3 rounded bg-error/20 text-error" role="alert">
+            {{ session('error') }}
+        </div>
+    </div>
+@endif
+
 @if($errors->any())
     <div class="px-8 mt-4">
         <div class="p-3 rounded bg-error/20 text-error">
@@ -89,7 +97,10 @@
                                 <td class="px-6 py-4 text-right flex justify-end gap-2">
                                     <button onclick="openEditModal({{ $i->id }}, '{{ addslashes($i->nombre) }}', {{ $i->stock_inicial }}, {{ $i->stock_minimo }}, '{{ $i->unidad_medida }}', {{ $i->descuento_inventario }}, {{ $i->producto_id ?? 'null' }})"
                                         class="text-xs font-bold text-primary hover:text-white bg-primary/10 hover:bg-primary px-3 py-1.5 rounded-lg transition-all">Actualizar</button>
-                                    <form method="POST" action="{{ route('admin.inventario.delete', ['id' => $i->id]) }}" onsubmit="return confirm('¿Eliminar insumo?')">
+                                    <button type="button" onclick="openAjusteModal({{ $i->id }}, '{{ addslashes($i->nombre) }}', {{ (int) $i->stock_inicial }}, '{{ $i->unidad_medida }}')"
+                                        class="text-xs font-bold text-secondary-fixed-dim hover:text-white bg-white/5 hover:bg-white/10 px-3 py-1.5 rounded-lg transition-all">Ajustar stock</button>
+                                    <a href="{{ route('admin.inventario.movimientos', ['id' => $i->id]) }}" class="text-xs font-bold text-outline hover:text-white bg-white/5 hover:bg-white/10 px-3 py-1.5 rounded-lg transition-all">Historial</a>
+                                    <form method="POST" action="{{ route('admin.inventario.delete', ['id' => $i->id]) }}" onsubmit="return confirm('¿Eliminar insumo? Si tiene movimientos registrados se archivará para conservar su historial.')">
                                         @csrf
                                         <button type="submit" class="text-xs font-bold text-error hover:text-white bg-error/10 hover:bg-error px-3 py-1.5 rounded-lg transition-all">Eliminar</button>
                                     </form>
@@ -98,6 +109,22 @@
                         @endforeach
                     </tbody>
                 </table>
+                @if($archivados->isNotEmpty())
+                    <details class="p-6 border-t border-white/5">
+                        <summary class="cursor-pointer text-xs font-bold uppercase tracking-widest text-outline">Insumos archivados ({{ $archivados->count() }})</summary>
+                        <div class="mt-4 space-y-2">
+                            @foreach($archivados as $a)
+                                <div class="flex items-center justify-between text-sm">
+                                    <span class="text-on-surface-variant">{{ $a->nombre }} · {{ $a->stock_inicial }} {{ $a->unidad_medida }}</span>
+                                    <span class="flex gap-2">
+                                        <a href="{{ route('admin.inventario.movimientos', ['id' => $a->id]) }}" class="text-xs font-bold text-outline hover:text-white px-3 py-1.5">Historial</a>
+                                        <form method="POST" action="{{ route('admin.inventario.restaurar', ['id' => $a->id]) }}">@csrf<button type="submit" class="text-xs font-bold text-primary bg-primary/10 hover:bg-primary hover:text-on-primary px-3 py-1.5 rounded-lg">Restaurar</button></form>
+                                    </span>
+                                </div>
+                            @endforeach
+                        </div>
+                    </details>
+                @endif
             </div>
         </div>
     </section>
@@ -125,9 +152,24 @@
                     Movimientos Recientes
                 </h3>
             </div>
-            <div id="movimientos-list" class="flex-1 overflow-auto p-6 space-y-6">
-                <!-- client-side mock movements -->
-                <div class="text-xs text-on-surface-variant">Historial guardado localmente en el navegador.</div>
+            <div id="movimientos-list" class="flex-1 overflow-auto p-6 space-y-4">
+                @if($conciliacionesPendientes > 0)
+                    <div class="text-xs font-bold text-error bg-error/10 border border-error/30 rounded-lg p-3">
+                        {{ $conciliacionesPendientes }} conciliación(es) de inventario pendiente(s): retiros de pedidos anteriores al registro de movimientos que requieren conteo físico.
+                    </div>
+                @endif
+                @forelse($movimientosRecientes as $m)
+                    <div class="text-xs border-b border-white/5 pb-3">
+                        <div class="flex justify-between gap-2">
+                            <span class="font-bold text-on-surface">{{ $m->insumo }}</span>
+                            <span class="font-mono {{ $m->cantidad < 0 ? 'text-error' : 'text-secondary-fixed-dim' }}">{{ $m->cantidad > 0 ? '+' : '' }}{{ $m->cantidad }} {{ $m->unidad_medida }}</span>
+                        </div>
+                        <div class="text-on-surface-variant">{{ $m->motivo }}@if($m->detalle) · {{ $m->detalle }}@endif</div>
+                        <div class="text-outline">{{ \Carbon\Carbon::parse($m->created_at)->format('d/m/Y H:i') }} · {{ $m->usuario ?? 'Sistema' }}@if($m->stock_resultante !== null) · stock {{ $m->stock_resultante }}@endif</div>
+                    </div>
+                @empty
+                    <div class="text-xs text-on-surface-variant">Aún no hay movimientos registrados.</div>
+                @endforelse
             </div>
         </div>
     </aside>
@@ -151,7 +193,7 @@
             <div class="grid grid-cols-2 gap-4">
                 <div>
                     <label class="text-xs font-bold text-on-surface-variant uppercase tracking-widest mb-1 block">Stock Inicial</label>
-                    <input type="number" step="0.1" name="stock_inicial" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary transition-all" placeholder="0.00" required>
+                    <input type="number" step="1" min="0" name="stock_inicial" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary transition-all" placeholder="0.00" required>
                 </div>
                 <div>
                     <label class="text-xs font-bold text-on-surface-variant uppercase tracking-widest mb-1 block">Unidad de Medida</label>
@@ -200,11 +242,11 @@
             <div class="grid grid-cols-3 gap-3">
                 <div>
                     <label class="text-xs font-bold text-on-surface-variant uppercase tracking-widest mb-1 block">Stock Actual</label>
-                    <input id="edit-insumo-stock" name="stock_inicial" type="number" step="0.1" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary" required>
+                    <input id="edit-insumo-stock" type="number" disabled title="Usa Ajustar stock para registrar entradas, salidas o correcciones" class="w-full bg-surface-container-highest/50 border border-white/10 rounded-xl px-4 py-3 text-outline cursor-not-allowed">
                 </div>
                 <div>
                     <label class="text-xs font-bold text-on-surface-variant uppercase tracking-widest mb-1 block">Stock Mínimo</label>
-                    <input id="edit-insumo-stock-min" name="stock_minimo" type="number" step="0.1" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary" required>
+                    <input id="edit-insumo-stock-min" name="stock_minimo" type="number" step="1" min="0" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary" required>
                 </div>
                 <div>
                     <label class="text-xs font-bold text-on-surface-variant uppercase tracking-widest mb-1 block">Unidad</label>
@@ -222,15 +264,49 @@
                     @foreach($productos as $prod)
                         <option value="{{ $prod->id }}">{{ $prod->nombre }}</option>
                     @endforeach
+                    {{-- Producto archivado ya vinculado: se conserva el vínculo al editar --}}
+                    @foreach($inventarios->pluck('producto')->filter(fn ($p) => $p && $p->estaArchivado())->unique('id') as $prod)
+                        <option value="{{ $prod->id }}">{{ $prod->nombre }} (archivado)</option>
+                    @endforeach
                 </select>
             </div>
             <div>
                 <label class="text-xs font-bold text-on-surface-variant uppercase tracking-widest mb-1 block">Cantidad a descontar por venta</label>
                 <input id="edit-insumo-descuento" name="descuento_inventario" type="number" step="0.01" min="0" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary">
             </div>
+            <p class="text-[11px] text-on-surface-variant">El stock no se edita aquí: usa <strong>Ajustar stock</strong> para registrar entradas, salidas o correcciones con su motivo.</p>
             <div class="flex gap-3 pt-4 border-t border-white/10 mt-4">
                 <button type="button" onclick="closeModals()" class="flex-1 py-3 rounded-xl border border-white/10 hover:bg-white/5 transition-colors font-bold text-sm text-white">Cancelar</button>
                 <button type="submit" id="edit-insumo-submit" class="flex-1 py-3 bg-primary text-on-primary font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Guardar cambios</button>
+            </div>
+        </form>
+    </div>
+    <!-- Ajustar stock: entrada, salida o corrección por conteo (queda en el historial) -->
+    <div id="modal-ajuste-insumo" class="modal-content hidden bg-surface-container-low border border-white/10 p-6 rounded-3xl w-full max-w-md shadow-2xl transform scale-95 transition-transform duration-300">
+        <h3 class="text-xl font-black text-white mb-1">Ajustar stock</h3>
+        <p id="ajuste-insumo-info" class="text-sm text-on-surface-variant mb-4"></p>
+        <form id="form-ajuste-insumo" method="POST" action="" class="space-y-4">
+            @csrf
+            <input type="hidden" name="stock_esperado" id="ajuste-stock-esperado">
+            <div>
+                <label class="text-xs font-bold text-on-surface-variant uppercase tracking-widest mb-1 block">Tipo de movimiento</label>
+                <select name="tipo" id="ajuste-tipo" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary appearance-none" required>
+                    <option value="entrada">Entrada de mercancía (suma)</option>
+                    <option value="salida">Salida manual: merma, daño, consumo interno (resta)</option>
+                    <option value="correccion">Corrección por conteo físico (fija el stock contado)</option>
+                </select>
+            </div>
+            <div>
+                <label id="ajuste-cantidad-label" class="text-xs font-bold text-on-surface-variant uppercase tracking-widest mb-1 block">Cantidad</label>
+                <input type="number" name="cantidad" id="ajuste-cantidad" step="1" min="0" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary" required>
+            </div>
+            <div>
+                <label class="text-xs font-bold text-on-surface-variant uppercase tracking-widest mb-1 block">Motivo</label>
+                <input type="text" name="motivo" maxlength="255" minlength="3" placeholder="Ej. Compra factura proveedor 123" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary" required>
+            </div>
+            <div class="flex gap-3 pt-4 border-t border-white/10 mt-4">
+                <button type="button" onclick="closeModals()" class="flex-1 py-3 rounded-xl border border-white/10 hover:bg-white/5 transition-colors font-bold text-sm text-white">Cancelar</button>
+                <button type="submit" class="flex-1 py-3 bg-primary text-on-primary font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Registrar ajuste</button>
             </div>
         </form>
     </div>
@@ -253,6 +329,20 @@
             }
         });
     });
+
+    window.openAjusteModal = function(id, nombre, stock, unidad) {
+        document.getElementById('form-ajuste-insumo').action = "/admin/inventario/" + id + "/ajuste";
+        document.getElementById('ajuste-stock-esperado').value = stock;
+        document.getElementById('ajuste-insumo-info').textContent = nombre + ' · stock actual: ' + stock + ' ' + (unidad || '');
+        document.getElementById('ajuste-cantidad').value = '';
+        openModal('modal-ajuste-insumo');
+    };
+    const tipoAjuste = document.getElementById('ajuste-tipo');
+    if (tipoAjuste) {
+        tipoAjuste.addEventListener('change', () => {
+            document.getElementById('ajuste-cantidad-label').textContent = tipoAjuste.value === 'correccion' ? 'Stock contado' : 'Cantidad';
+        });
+    }
 
     window.openEditModal = function(id, nombre, stock, stockMin, unidad, descuento, productoId) {
         const form = document.getElementById('form-edit-insumo');

@@ -9,7 +9,9 @@ use App\Support\Inventario\Existencias;
 /**
  * Inventario de las bebidas de un petaco: cada bebida descuenta
  * (cantidad de la bebida x cantidad de petacos del ítem) y al eliminarse
- * devuelve exactamente lo que descontó (ver Existencias).
+ * devuelve exactamente lo que descontó según el libro de movimientos. Las
+ * unidades históricas (anteriores al libro) no se devuelven: quedan como
+ * conciliación pendiente (ver Existencias).
  */
 class PetacoProductoObserver
 {
@@ -26,7 +28,12 @@ class PetacoProductoObserver
         $item = $bebida->productoXFactura;
         $total = bcmul((string) $bebida->cantidad, $item ? (string) $item->cantidad : '1', 2);
 
-        Existencias::devolver($bebida->producto_id, $total, $total, self::referencia($bebida, $item), 'Bebida de petaco retirada');
+        Existencias::devolver($bebida->producto_id, $total, $total, self::sinTraza($bebida), self::referencia($bebida, $item), 'Bebida de petaco retirada');
+    }
+
+    public static function sinTraza(PetacoProducto $bebida): string
+    {
+        return bcadd((string) ($bebida->getRawOriginal('cantidad_sin_trazabilidad') ?? '0'), '0', 2);
     }
 
     public static function referencia(PetacoProducto $bebida, ?ProductoXFactura $item): array

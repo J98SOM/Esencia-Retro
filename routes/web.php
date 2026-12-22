@@ -221,39 +221,43 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     // CRUD de Inventario (Web). Toda variación de stock es un movimiento registrado
     // (App\Support\Inventario\Existencias / Insumos), nunca una sobrescritura.
     Route::get('/inventario', function () {
-        $inventarios = Inventario::with('producto')->get();
-        $productos = Producto::all();
-        $alertasInventario = Inventario::whereRaw('stock_inicial <= stock_minimo')->count();
-        return view('inventario.index', compact('inventarios', 'productos', 'alertasInventario'));
+        $inventarios = Inventario::activos()->with('producto')->orderBy('nombre')->get();
+        $archivados = Inventario::archivados()->orderBy('nombre')->get();
+        $productos = Producto::activos()->orderBy('nombre')->get();
+        $alertasInventario = Inventario::activos()->whereRaw('stock_inicial <= stock_minimo')->count();
+        $movimientosRecientes = DB::table('movimientos_inventario')
+            ->join('inventarios', 'inventarios.id', '=', 'movimientos_inventario.inventario_id')
+            ->leftJoin('users', 'users.id', '=', 'movimientos_inventario.user_id')
+            ->orderByDesc('movimientos_inventario.id')->limit(15)
+            ->get(['movimientos_inventario.*', 'inventarios.nombre as insumo', 'inventarios.unidad_medida', 'users.name as usuario']);
+        $conciliacionesPendientes = DB::table('conciliaciones_inventario')->where('estado', 'pendiente')->count();
+        return view('inventario.index', compact('inventarios', 'archivados', 'productos', 'alertasInventario', 'movimientosRecientes', 'conciliacionesPendientes'));
     })->middleware('permiso:inventario.administrar')->name('inventario');
 
     Route::post('/inventario', function (Request $request) {
-        $data = $request->validate([
-            'nombre' => 'required|string|max:255',
-            'producto_id' => 'nullable|exists:productos,id',
-            'stock_inicial' => 'required|integer|min:0',
-            'stock_minimo' => 'required|integer|min:0',
-            'unidad_medida' => 'required|string|max:50',
-            'descuento_inventario' => 'required|integer|min:0|max:100000',
-        ]);
-        Inventario::create($data);
-        return redirect()->route('admin.inventario')->with('success', 'Insumo creado correctamente.');
+        \App\Support\Inventario\Insumos::crear($request);
+        return redirect()->route('admin.inventario')->with('success', 'Insumo creado correctamente; su stock inicial quedó registrado en el historial.');
     })->middleware('permiso:inventario.administrar')->name('inventario.store');
 
     Route::post('/inventario/{id}', function (Request $request, $id) {
-        $inventario = Inventario::findOrFail($id);
-        $data = $request->validate([
-            'nombre' => 'required|string|max:255',
-            'producto_id' => 'nullable|exists:productos,id',
-            'stock_inicial' => 'required|integer|min:0',
-            'stock_minimo' => 'required|integer|min:0',
-            'unidad_medida' => 'required|string|max:50',
-            'descuento_inventario' => 'required|integer|min:0|max:100000',
-        ]);
-        $inventario->update($data);
+        \App\Support\Inventario\Insumos::actualizar($request, Inventario::findOrFail($id));
         return redirect()->route('admin.inventario')->with('success', 'Insumo actualizado correctamente.');
     })->middleware('permiso:inventario.administrar')->name('inventario.update');
 
+    // Entrada de mercancía, salida manual o corrección por conteo físico
+    Route::post('/inventario/{id}/ajuste', function (Request $request, $id) {
+        $insumo = Inventario::findOrFail($id);
+        $ajuste = \App\Support\Inventario\Insumos::ajustar($request, $insumo);
+        return redirect()->route('admin.inventario')->with('success', "Ajuste registrado en {$insumo->nombre}: stock {$ajuste['anterior']} → {$ajuste['resultante']}.");
+    })->middleware('permiso:inventario.administrar')->name('inventario.ajuste');
+
+    Route::get('/inventario/{id}/movimientos', function ($id) {
+        $insumo = Inventario::with('producto')->findOrFail($id);
+        $movimientos = \App\Support\Inventario\Insumos::movimientos($insumo->id, 300);
+        return view('inventario.movimientos', compact('insumo', 'movimientos'));
+    })->middleware('permiso:inventario.administrar')->name('inventario.movimientos');
+
+    // Con movimientos registrados se archiva (se necesita para devolver existencias)
     Route::post('/inventario/{id}/delete', function ($id) {
         $resultado = \App\Support\Catalogo\Catalogo::eliminarInsumo((int) Inventario::findOrFail($id)->id);
         return redirect()->route('admin.inventario')->with('success', \App\Support\Catalogo\Catalogo::mensaje($resultado, 'insumo'));

@@ -111,6 +111,11 @@ Route::middleware('auth:sanctum')->group(function () {
     // Inventarios CRUD API (solo administración)
     Route::apiResource('/inventarios', InventarioController::class)
         ->names('api.inventarios')->middleware('permiso:inventario.administrar');
+    // Ajustes manuales registrados (entrada, salida, corrección por conteo) e historial
+    Route::middleware('permiso:inventario.administrar')->group(function () {
+        Route::post('/inventarios/{inventario}/ajustes', [InventarioController::class, 'ajuste'])->name('api.inventarios.ajuste');
+        Route::get('/inventarios/{inventario}/movimientos', [InventarioController::class, 'movimientos'])->name('api.inventarios.movimientos');
+    });
 
     // Kitchen endpoints (for cocina users)
     Route::middleware('permiso:cocina.gestionar')->group(function () {
