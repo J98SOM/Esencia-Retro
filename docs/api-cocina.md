@@ -107,3 +107,26 @@ el que el cliente descarta los eventos repetidos. `tipoCambio` vale `estado` en
 los cambios de preparación y `cobrado` cuando se cobra un pedido; en ambos casos
 la cocina actualiza la lista sin sonido ni aviso. Si nada cambió, no se envía
 ningún evento.
+
+## Petacos según su estado de preparación
+
+La cocina recibe la composición de cada petaco en `componentes`. Desde la
+pantalla del pedido (`/admin/mesas/{mesa}/pedido`) se aplican estas reglas,
+validadas en el servidor (`App\Support\Ventas\EdicionPetaco`) y reflejadas en
+la interfaz:
+
+| Estado del petaco | Cambiar bebidas | Aumentar petacos | Disminuir o eliminar |
+|---|---|---|---|
+| pendiente | Sí; solo se mueve inventario por las diferencias | Sí, en la misma línea | Sí; se devuelve según el libro de movimientos |
+| en preparación | No (409 `petaco_preparado`) | Sí; línea nueva **pendiente** con la misma composición | No (409 `petaco_preparado`) |
+| entregado | No (409 `petaco_preparado`) | Sí; línea nueva **pendiente** con la misma composición | No (409 `petaco_preparado`) |
+
+- *En preparación* se trata igual que *entregado*: la cocina ya está sirviendo
+  esas bebidas y el estado no puede volver a pendiente.
+- No se puede eludir la regla retirando todas las bebidas y creándolas de nuevo:
+  cualquier diferencia en la composición de un petaco preparado se rechaza antes
+  de mover inventario.
+- El estado se lee con el ítem bloqueado, el mismo bloqueo que usa la cocina para
+  cambiar estados; una edición y un cambio de estado simultáneos se ordenan.
+- Las anulaciones y rectificaciones de petacos (y productos) ya preparados o
+  entregados quedan para el procedimiento formal de la etapa 05.4.

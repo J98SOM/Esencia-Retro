@@ -155,4 +155,38 @@ class ConcurrenciaCocinaPetacosTest extends TestCase
         $this->assertSame(195, (int) $this->botellas->fresh()->stock_inicial);
         $this->assertLibroCuadra($this->botellas);
     }
+
+    public function test_edicion_de_bebidas_y_entrega_simultaneas_no_cambian_un_petaco_entregado(): void
+    {
+        $mesa = $this->mesaNormal();
+        $factura = $this->pedido($mesa, [$this->petaco->id => 2], [$this->petaco->id => [['producto_id' => $this->cerveza->id, 'cantidad' => 6]]]);
+        $item = ProductoXFactura::where('factura_id', $factura->id)->firstOrFail();
+        $bebida = PetacoProducto::where('productosxfactura_id', $item->id)->firstOrFail();
+        $version = EdicionPetaco::version($item);
+
+        $resultados = $this->enParalelo([
+            ['metodo' => 'POST', 'uri' => "/admin/cocina/item/{$item->id}/status", 'usuario_id' => $this->cocina()->id,
+                'cabeceras' => ['X-Requested-With' => 'XMLHttpRequest'], 'datos' => ['estatus' => 'entregado', 'cantidad_esperada' => 2]],
+            ['metodo' => 'POST', 'uri' => "/admin/mesas/{$mesa->id}/pedido/item/{$item->id}/petaco-items", 'usuario_id' => $this->mesero()->id,
+                'cabeceras' => ['X-Requested-With' => 'XMLHttpRequest'], 'datos' => ['version' => $version, 'components' => [
+                    ['id' => $bebida->id, 'producto_id' => $this->cerveza->id, 'cantidad' => 3],
+                ]]],
+        ]);
+
+        $this->assertSame(200, $resultados[0]['status'], $resultados[0]['cuerpo']);
+        $this->assertSame('entregado', EstatusXFactura::where('productosxfactura_id', $item->id)->orderByDesc('id')->value('estatus'));
+        if ($resultados[1]['status'] === 200) {
+            // La edición se aplicó ANTES de la entrega: la cocina entregó la composición nueva
+            $this->assertSame(3, (int) $bebida->fresh()->cantidad);
+            $this->assertSame(194, (int) $this->botellas->fresh()->stock_inicial);
+        } else {
+            // Entrega primero: la edición se rechaza sin tocar nada
+            $this->assertSame(409, $resultados[1]['status'], $resultados[1]['cuerpo']);
+            $this->assertStringContainsString(EdicionPetaco::CODIGO_PREPARADO, $resultados[1]['cuerpo']);
+            $this->assertSame(6, (int) $bebida->fresh()->cantidad);
+            $this->assertSame(188, (int) $this->botellas->fresh()->stock_inicial);
+        }
+        $this->assertSame(1, PetacoProducto::where('productosxfactura_id', $item->id)->count(), 'mismo registro de bebida');
+        $this->assertLibroCuadra($this->botellas);
+    }
 }

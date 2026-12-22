@@ -63,12 +63,17 @@
                     @php
                         $prod = $item->producto;
                         $precioTotal = $item->cantidad * $item->precio_unitario;
+                        $estadoPrep = \App\Support\Cocina\PedidosCocina::estadoDe($item);
+                        $esPetacoLinea = ($prod && $prod->esPetaco()) || $item->petacoItems->isNotEmpty();
+                        // Petaco en preparación o entregado: bebidas fijas, sin disminuir ni eliminar
+                        // (el servidor lo exige también; ver EdicionPetaco). Solo se agregan petacos.
+                        $petacoFijo = $esPetacoLinea && $estadoPrep !== 'pendiente';
                     @endphp
                     <div class="bg-surface-container-highest/50 p-4 rounded-xl flex flex-col sm:flex-row gap-4 justify-between sm:items-center border border-white/5 hover:border-white/10 transition-colors">
                         <div class="flex items-center gap-4">
                             <form action="{{ route('admin.pedido.update_item', ['mesaId' => $mesaId, 'itemId' => $item->id]) }}" method="POST" class="inline-flex items-center">
                                 @csrf
-                                <input type="number" name="cantidad" value="{{ intval($item->cantidad) }}" min="0" onchange="this.form.requestSubmit ? this.form.requestSubmit() : this.form.submit()" class="w-16 h-12 rounded-lg bg-surface-container-low border border-white/10 text-white text-lg font-bold text-center focus:outline-none focus:border-primary transition-colors">
+                                <input type="number" name="cantidad" value="{{ intval($item->cantidad) }}" min="{{ $petacoFijo ? intval($item->cantidad) : 0 }}" @if($petacoFijo) data-petaco-fijo="1" title="Petaco {{ $estadoPrep }}: solo se pueden agregar petacos (línea nueva pendiente)" @endif onchange="this.form.requestSubmit ? this.form.requestSubmit() : this.form.submit()" class="w-16 h-12 rounded-lg bg-surface-container-low border border-white/10 text-white text-lg font-bold text-center focus:outline-none focus:border-primary transition-colors">
                                 <span class="text-white font-bold ml-2 mr-1 text-lg">x</span>
                             </form>
                             <div>
@@ -81,7 +86,6 @@
                                     @endif
                                 </div>
                                 @php
-                                    $estadoPrep = \App\Support\Cocina\PedidosCocina::estadoDe($item);
                                     $colorPrep = ['pendiente' => 'text-amber-400 bg-amber-400/10 border-amber-400/20', 'en preparacion' => 'text-cyan-400 bg-cyan-400/10 border-cyan-400/20', 'entregado' => 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'][$estadoPrep];
                                 @endphp
                                 <span class="mt-1 inline-flex px-2 py-0.5 rounded-full border text-[9px] font-black uppercase tracking-widest {{ $colorPrep }}" data-estado-preparacion="{{ $estadoPrep }}">{{ $estadoPrep }}</span>
@@ -111,6 +115,8 @@
                                             'nombre' => $prod->nombre ?? $item->descripcion,
                                             'precio' => number_format($item->precio_unitario, 0, ',', '.'),
                                             'cantidad' => (int) $item->cantidad,
+                                            'estado' => $estadoPrep,
+                                            'fija' => $petacoFijo,
                                             'version' => \App\Support\Ventas\EdicionPetaco::version($item),
                                             'componentes' => $item->petacoItems->sortBy('id')->values()->map(fn ($pi) => ['id' => $pi->id, 'producto_id' => $pi->producto_id, 'cantidad' => $pi->cantidad, 'nombre' => $pi->producto->nombre ?? 'Bebida']),
                                         ];
@@ -119,6 +125,11 @@
                                         <span class="material-symbols-outlined text-base">edit_note</span>
                                     </button>
                                 @endif
+                                @if($petacoFijo)
+                                    <span class="text-slate-500 p-2 rounded-lg bg-white/5 border border-white/10" data-petaco-bloqueado="{{ $item->id }}" title="Petaco {{ $estadoPrep }}: no se puede eliminar ni cambiar sus bebidas">
+                                        <span class="material-symbols-outlined">lock</span>
+                                    </span>
+                                @else
                                 <form action="{{ route('admin.pedido.delete_item', ['mesaId' => $mesaId, 'itemId' => $item->id]) }}" method="POST" class="inline">
                                     @csrf
                                     @method('DELETE')
@@ -126,6 +137,7 @@
                                         <span class="material-symbols-outlined">delete</span>
                                     </button>
                                 </form>
+                                @endif
                             </div>
                         </div>
                     </div>
@@ -190,6 +202,7 @@
     <form id="form-edit-ordered-petaco" method="POST" action="">
         @csrf
         <input type="hidden" name="version" id="edit-ordered-petaco-version" value="">
+        <p id="edit-ordered-petaco-aviso" class="hidden mb-3 p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-xs font-bold text-cyan-300"></p>
         <label class="flex items-center gap-2 mb-3 text-xs font-bold text-slate-300">
             Cantidad de petacos
             <input type="number" name="cantidad" id="edit-ordered-petaco-cantidad" min="1" value="1" class="w-20 bg-surface-container-low border border-white/10 rounded-xl text-sm text-white p-2 text-center focus:outline-none focus:border-primary font-bold">
@@ -199,7 +212,7 @@
         </div>
 
         <div class="mt-6 pt-4 border-t border-white/5 flex items-center justify-between gap-3">
-            <button type="button" onclick="addEditOrderedPetacoDrinkRow()" class="text-xs text-primary font-bold flex items-center gap-1.5 bg-primary/10 hover:bg-primary/20 border border-primary/20 px-3 py-2 rounded-xl transition-all">
+            <button type="button" id="edit-ordered-petaco-add" onclick="addEditOrderedPetacoDrinkRow()" class="text-xs text-primary font-bold flex items-center gap-1.5 bg-primary/10 hover:bg-primary/20 border border-primary/20 px-3 py-2 rounded-xl transition-all">
                 <span class="material-symbols-outlined text-sm">add_circle</span> Añadir bebida
             </button>
             <div class="flex items-center gap-2">
@@ -228,27 +241,40 @@
         document.getElementById('edit-ordered-petaco-title').textContent = 'Editar Bebidas: ' + datos.nombre;
         document.getElementById('edit-ordered-petaco-price-tag').textContent = '$' + datos.precio;
         document.getElementById('edit-ordered-petaco-version').value = datos.version;
-        document.getElementById('edit-ordered-petaco-cantidad').value = datos.cantidad;
+        const cantidadPetacos = document.getElementById('edit-ordered-petaco-cantidad');
+        cantidadPetacos.value = datos.cantidad;
+        // Petaco en preparación o entregado: bebidas de solo lectura y solo se pueden
+        // agregar petacos (el servidor crea una línea nueva pendiente)
+        const fija = !!datos.fija;
+        cantidadPetacos.min = fija ? String(datos.cantidad) : '1';
+        const aviso = document.getElementById('edit-ordered-petaco-aviso');
+        aviso.textContent = fija
+            ? 'Este petaco está ' + (datos.estado === 'entregado' ? 'entregado' : 'en preparación') + ': sus bebidas no se pueden cambiar. Solo puedes agregar petacos con la misma composición (quedan como una línea nueva pendiente).'
+            : '';
+        aviso.classList.toggle('hidden', !fija);
+        document.getElementById('edit-ordered-petaco-add').classList.toggle('hidden', fija);
+        document.getElementById('edit-ordered-petaco-title').textContent = (fija ? 'Agregar petacos: ' : 'Editar Bebidas: ') + datos.nombre;
 
         const container = document.getElementById('edit-ordered-petaco-drinks-list');
         container.replaceChildren();
 
         if (datos.componentes && datos.componentes.length > 0) {
             datos.componentes.forEach(it => {
-                window.addEditOrderedPetacoDrinkRow(it.producto_id, it.cantidad, it.id, it.nombre);
+                window.addEditOrderedPetacoDrinkRow(it.producto_id, it.cantidad, it.id, it.nombre, fija);
             });
-        } else {
+        } else if (!fija) {
             window.addEditOrderedPetacoDrinkRow();
         }
 
         openModal('modal-edit-ordered-petaco');
     };
 
-    window.addEditOrderedPetacoDrinkRow = function(selectedId = null, qty = 1, componenteId = null, nombre = '') {
+    window.addEditOrderedPetacoDrinkRow = function(selectedId = null, qty = 1, componenteId = null, nombre = '', fija = false) {
         const container = document.getElementById('edit-ordered-petaco-drinks-list');
         if (!container) return;
         const index = filaPetaco++;
-        const disponible = selectedId === null || availableBeverages.some(b => String(b.id) === String(selectedId));
+        // Una bebida fija (petaco preparado) o archivada se muestra sin selector
+        const disponible = !fija && (selectedId === null || availableBeverages.some(b => String(b.id) === String(selectedId)));
 
         const row = document.createElement('div');
         row.className = 'flex items-center gap-2 edit-drink-row bg-surface-container-highest/60 p-2.5 sm:p-3 rounded-xl border border-white/5 relative';
@@ -264,7 +290,7 @@
             nombreEl.textContent = nombre || 'Bebida';
             const nota = document.createElement('span');
             nota.className = 'block text-[10px] text-amber-400';
-            nota.textContent = 'No disponible: solo se puede conservar o disminuir';
+            nota.textContent = fija ? 'Composición fija' : 'No disponible: solo se puede conservar o disminuir';
             const oculto = document.createElement('input');
             oculto.type = 'hidden';
             oculto.name = `components[${index}][producto_id]`;
@@ -289,6 +315,7 @@
         entrada.name = `components[${index}][cantidad]`;
         entrada.min = '1';
         if (!disponible) entrada.max = String(qty);
+        if (fija) { entrada.min = String(qty); entrada.readOnly = true; }
         entrada.value = qty;
         entrada.className = 'w-full bg-surface-container-low border border-white/10 rounded-xl text-xs sm:text-sm text-white p-2 text-center focus:outline-none focus:border-primary font-bold';
         cantidad.append(etiqueta, entrada);
@@ -301,7 +328,8 @@
         icono.textContent = 'delete';
         quitar.appendChild(icono);
         quitar.addEventListener('click', () => row.remove());
-        row.append(cantidad, quitar);
+        row.append(cantidad);
+        if (!fija) row.append(quitar);
         container.appendChild(row);
     };
 

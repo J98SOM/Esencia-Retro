@@ -502,6 +502,8 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     Route::delete('/mesas/{mesaId}/pedido/item/{itemId}', function (Request $request, $mesaId, $itemId) use ($modificarPedido, $nombreItem) {
         return $modificarPedido($request, $mesaId, $itemId, function (ProductoXFactura $item) use ($nombreItem) {
             $nombre = $nombreItem($item);
+            // Un petaco en preparación o entregado no se elimina (anulación formal: etapa 05.4)
+            \App\Support\Ventas\EdicionPetaco::exigirComposicionEditable($item, 'eliminar');
             $item->delete(); // el observer devuelve exactamente lo descontado
 
             return ['mensaje' => 'Producto eliminado.', 'evento' => "Se quitó {$nombre} de :mesa"];
@@ -520,6 +522,10 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
 
         return $modificarPedido($request, $mesaId, $itemId, function (ProductoXFactura $item, Factura $factura, Mesa $mesa) use ($cantidad, $nombreItem) {
             $nombre = $nombreItem($item);
+            if ($cantidad < (int) round((float) $item->getRawOriginal('cantidad'))) {
+                // Un petaco en preparación o entregado no se disminuye ni se elimina
+                \App\Support\Ventas\EdicionPetaco::exigirComposicionEditable($item, $cantidad <= 0 ? 'eliminar' : 'disminuir la cantidad de petacos');
+            }
             if ($cantidad <= 0) {
                 $item->delete();
 

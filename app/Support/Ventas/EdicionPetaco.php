@@ -41,10 +41,56 @@ use Illuminate\Validation\ValidationException;
  *  - Cantidad de petacos (opcional, en la misma operación): se aplica después de
  *    las bebidas (PedidoPos::aumentar o disminución proporcional del observer).
  *  - El precio del petaco no cambia: lo fija el catálogo al pedirlo.
+ *
+ * Estado de preparación (leído con el ítem ya bloqueado; la cocina cambia estados
+ * bloqueando el mismo ítem, así que ambas operaciones se ordenan):
+ *  - PENDIENTE: se editan libremente las bebidas y la cantidad de petacos.
+ *  - EN PREPARACIÓN o ENTREGADO: la composición queda fija. No se cambian,
+ *    agregan ni retiran bebidas (tampoco retirándolas todas y creándolas de nuevo:
+ *    cualquier diferencia en la composición se rechaza), no se disminuye la
+ *    cantidad de petacos ni se elimina la línea, y el estado nunca vuelve
+ *    a pendiente. Los petacos adicionales forman una línea nueva PENDIENTE con la
+ *    misma composición (PedidoPos::aumentar). Las anulaciones y rectificaciones de
+ *    lo ya preparado o entregado requieren el procedimiento formal (etapa 05.4).
+ *    En preparación se trata igual que entregado: la cocina ya sirvió o está
+ *    sirviendo esas bebidas y su estado no puede retroceder.
  */
 final class EdicionPetaco
 {
     public const MAX_COMPONENTES = 50;
+
+    public const CODIGO_PREPARADO = 'petaco_preparado';
+
+    /** ¿La línea es un petaco (producto petaco o con bebidas registradas)? */
+    public static function esPetaco(ProductoXFactura $item): bool
+    {
+        return ($item->producto && $item->producto->esPetaco())
+            || PetacoProducto::where('productosxfactura_id', $item->id)->exists();
+    }
+
+    /**
+     * Un petaco cuya composición ya no se puede modificar (en preparación o
+     * entregado); en cualquier otro caso, false. Llamar con el ítem bloqueado.
+     */
+    public static function composicionFija(ProductoXFactura $item): bool
+    {
+        return self::esPetaco($item) && PedidoPos::estadoPreparacion($item) !== \App\Support\Cocina\PedidosCocina::PENDIENTE;
+    }
+
+    /**
+     * Rechaza (409, sin cambios) disminuir, eliminar o cambiar las bebidas de un
+     * petaco en preparación o entregado. Llamar con el ítem bloqueado.
+     */
+    public static function exigirComposicionEditable(ProductoXFactura $item, string $accion): void
+    {
+        if (! self::composicionFija($item)) {
+            return;
+        }
+        $estado = PedidoPos::estadoPreparacion($item) === \App\Support\Cocina\PedidosCocina::ENTREGADO ? 'ya fue entregado' : 'ya está en preparación';
+
+        throw OperacionRechazada::conflicto("Este petaco {$estado}: no se puede {$accion}. Para más petacos aumenta la cantidad (se crea una línea nueva pendiente) o agrega un petaco nuevo; las anulaciones de lo preparado o entregado requieren el procedimiento formal.")
+            ->conCodigo(self::CODIGO_PREPARADO);
+    }
 
     /**
      * Formato de las filas del formulario: [{id?, producto_id, cantidad}].
@@ -153,9 +199,19 @@ final class EdicionPetaco
             }
         }
 
-        self::validarProductos($filas, $aumentar, $crear);
-
         $petacos = bcadd((string) $item->getRawOriginal('cantidad'), '0', 2);
+
+        // Petaco en preparación o entregado: composición fija y sin disminuir petacos.
+        // Se evalúa sobre el plan completo (retirar todo y crear de nuevo también es
+        // un cambio) antes de mover inventario.
+        if ($retirar || $disminuir || $aumentar || $crear) {
+            self::exigirComposicionEditable($item, 'cambiar sus bebidas');
+        }
+        if ($cantidadPetacos !== null && $cantidadPetacos < (int) round((float) $petacos)) {
+            self::exigirComposicionEditable($item, 'disminuir la cantidad de petacos');
+        }
+
+        self::validarProductos($filas, $aumentar, $crear);
 
         foreach ($retirar as $bebida) {
             $bebida->delete(); // el observer devuelve según el libro y concilia lo no trazado
