@@ -56,11 +56,25 @@
         <div>Correo: esenciaretro10@gmail.com</div>
     </div>
 
+    @php $esPagada = $factura->estatus === 'pagado'; @endphp
+    @unless($esPagada)
+        <div class="text-center font-bold uppercase mb-2" style="border: 2px solid #000; padding: 4px;">
+            Pedido {{ $factura->estatus ?: 'sin cobrar' }}<br>No es comprobante de pago
+        </div>
+    @endunless
+
     <div class="divider"></div>
 
     <div class="mb-2">
         <div><span class="font-bold">Ticket:</span> #{{ $factura->numero_orden ?? str_pad($factura->id, 4, '0', STR_PAD_LEFT) }}</div>
-        <div><span class="font-bold">Fecha:</span> {{ $factura->created_at ? $factura->created_at->format('d/m/Y H:i') : now()->format('d/m/Y H:i') }}</div>
+        {{-- Fecha real registrada: cobro si existe; si no, la del pedido (nunca la hora actual) --}}
+        @if($factura->pagada_at)
+            <div><span class="font-bold">Fecha:</span> {{ $factura->pagada_at->format('d/m/Y H:i') }}</div>
+        @elseif($factura->created_at)
+            <div><span class="font-bold">Pedido:</span> {{ $factura->created_at->format('d/m/Y H:i') }}</div>
+        @elseif($factura->fecha)
+            <div><span class="font-bold">Pedido:</span> {{ \Illuminate\Support\Carbon::parse($factura->fecha)->format('d/m/Y') }}</div>
+        @endif
         <div><span class="font-bold">Mesa:</span> {{ $factura->mesa->nombre ?? 'POS' }}</div>
     </div>
 
@@ -126,9 +140,12 @@
     </div>
 
     <script>
+        // Solo se imprime automáticamente un cobro confirmado. Un fallo o cancelación
+        // de la impresora no afecta el cobro (esta página solo lee la factura).
         window.onload = function() {
+            if (!@json($esPagada)) return;
             setTimeout(function() {
-                window.print();
+                try { window.print(); } catch (e) {}
             }, 500);
         };
         // Cierra la pestaña después de imprimir (opcional, dependiendo del navegador)

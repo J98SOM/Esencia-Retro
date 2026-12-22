@@ -260,6 +260,21 @@
                             FINALIZAR PAGO
                         </button>
                     </form>
+                    <div id="checkout-aviso" class="hidden mt-4 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-sm font-bold" role="alert" aria-live="assertive"></div>
+                    {{-- Se muestra solo cuando el servidor confirmó el cobro --}}
+                    <div id="checkout-resultado" class="hidden p-6 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 space-y-3" role="status" aria-live="polite">
+                        <p class="text-lg font-black text-white" data-campo="titulo">Cobro registrado</p>
+                        <div class="text-sm space-y-1">
+                            <div>Factura: <span class="font-bold text-white" data-campo="factura"></span></div>
+                            <div>Total cobrado: <span class="font-bold text-white" data-campo="total"></span></div>
+                            <div>Cambio: <span class="font-bold text-white" data-campo="cambio"></span></div>
+                        </div>
+                        <p class="text-xs text-emerald-300" data-campo="nota"></p>
+                        <div class="flex gap-3 pt-2">
+                            <button type="button" data-accion="imprimir" class="flex-1 py-3 rounded-xl bg-primary text-on-primary font-bold text-sm">Imprimir recibo</button>
+                            <a href="{{ route('admin.mesas') }}" class="flex-1 py-3 rounded-xl border border-white/10 text-white font-bold text-sm text-center hover:bg-white/5">Volver a mesas</a>
+                        </div>
+                    </div>
                 </div>
             </section>
         </div>
@@ -365,35 +380,77 @@
                 });
             });
 
+            /*
+             * Cobro: (a) se envía al servidor, (b) se espera su confirmación, (c) se toma
+             * el ID de la factura confirmada y (d) el recibo se abre desde la ruta de
+             * recibos POS con los datos guardados. Nunca se imprime un cobro rechazado.
+             * Si la impresión falla, se bloquea la ventana emergente o se cancela, el
+             * cobro ya quedó registrado: se puede reimprimir sin volver a cobrar.
+             * Ante un corte de conexión se reintenta con la MISMA clave de idempotencia:
+             * el servidor devuelve el cobro original en lugar de duplicarlo.
+             */
             const checkoutForm = document.getElementById('checkout-form');
-            if (checkoutForm) {
-                const items = @json($items->map(fn($item) => ['cantidad' => intval($item->cantidad), 'nombre' => $item->producto->nombre ?? $item->descripcion, 'total' => $item->cantidad * $item->precio_unitario]));
-                const orderNumber = '{{ $factura->numero_orden ?? str_pad($factura->id, 4, "0", STR_PAD_LEFT) }}';
-                const mesaNombre = '{{ $mesa->nombre ?? "POS" }}';
-                
-                @php
-                    $logoPath = public_path('img/logo-bw.png');
-                    $logoBase64 = '';
-                    if (file_exists($logoPath)) {
-                        $logoBase64 = 'data:image/png;base64,' . base64_encode(file_get_contents($logoPath));
-                    }
-                @endphp
-                const logoSrc = '{!! $logoBase64 !!}';
+            const avisoCobro = document.getElementById('checkout-aviso');
+            const panelResultado = document.getElementById('checkout-resultado');
+            const urlRecibo = @json(route('admin.pos.receipt', ['id' => '__FACTURA__']));
+            const formatoPesos = (v) => '$' + new Intl.NumberFormat('es-CO').format(Math.round(Number(v) || 0));
 
-                checkoutForm.addEventListener('submit', function(e) {
+            function mostrarAviso(texto) {
+                if (!avisoCobro) { alert(texto); return; }
+                avisoCobro.textContent = texto;
+                avisoCobro.classList.remove('hidden');
+            }
+
+            function abrirRecibo(facturaId, ventanaPrevia) {
+                const url = urlRecibo.replace('__FACTURA__', encodeURIComponent(facturaId));
+                try {
+                    if (ventanaPrevia && !ventanaPrevia.closed) {
+                        ventanaPrevia.location.href = url;
+                        return true;
+                    }
+                    return !!window.open(url, '_blank', 'width=400,height=600');
+                } catch (e) {
+                    return false;
+                }
+            }
+
+            function mostrarCobroConfirmado(datos, quiereImprimir, reciboAbierto) {
+                checkoutForm.classList.add('hidden');
+                if (avisoCobro) avisoCobro.classList.add('hidden');
+                if (!panelResultado) return;
+                panelResultado.querySelector('[data-campo="titulo"]').textContent = datos.repetida
+                    ? 'Este cobro ya estaba registrado (no se cobró dos veces)'
+                    : 'Cobro registrado';
+                panelResultado.querySelector('[data-campo="factura"]').textContent = '#' + datos.factura_id;
+                panelResultado.querySelector('[data-campo="total"]').textContent = formatoPesos(datos.total);
+                panelResultado.querySelector('[data-campo="cambio"]').textContent = formatoPesos(datos.cambio);
+                const nota = panelResultado.querySelector('[data-campo="nota"]');
+                nota.textContent = quiereImprimir && !reciboAbierto
+                    ? 'El navegador bloqueó la ventana del recibo. El cobro ya está registrado: usa "Imprimir recibo".'
+                    : 'Puedes imprimir o reimprimir el recibo cuantas veces necesites.';
+                panelResultado.querySelector('[data-accion="imprimir"]').onclick = () => {
+                    if (!abrirRecibo(datos.factura_id, null)) {
+                        nota.textContent = 'Permite las ventanas emergentes de este sitio para imprimir el recibo.';
+                    }
+                };
+                panelResultado.classList.remove('hidden');
+            }
+
+            if (checkoutForm) {
+                checkoutForm.addEventListener('submit', async function(e) {
                     e.preventDefault();
-                    
+
                     const valEfectivo = parseAmount(inputEfectivo.value);
                     const valTarjeta = parseAmount(inputTarjeta.value);
                     const valQr = parseAmount(inputQr.value);
                     const received = valEfectivo + valTarjeta + valQr;
-                    
+
                     if (received < total) {
-                        alert('El monto recibido es menor al total a pagar.');
+                        mostrarAviso('El monto recibido es menor al total a pagar.');
                         return;
                     }
                     if (valTarjeta + valQr > total) {
-                        alert('Tarjeta y QR no pueden superar el total: el cambio solo se entrega en efectivo.');
+                        mostrarAviso('Tarjeta y QR no pueden superar el total: el cambio solo se entrega en efectivo.');
                         return;
                     }
                     // Evita un segundo envío por doble clic (el servidor además es idempotente)
@@ -403,110 +460,79 @@
                     checkoutForm.dataset.enviando = '1';
                     const botonPagar = checkoutForm.querySelector('button[type="submit"]');
                     if (botonPagar) botonPagar.disabled = true;
+                    if (avisoCobro) avisoCobro.classList.add('hidden');
+                    updateChange();
 
-                    if(confirm('¿Desea imprimir el ticket de la factura cobrada?')) {
-                        const printWindow = window.open('', '_blank', 'width=400,height=600');
-                        
-                        let itemsHtml = '';
-                        items.forEach(item => {
-                            itemsHtml += `
-                                <tr>
-                                    <td class="col-qty">${item.cantidad}</td>
-                                    <td class="col-desc">${item.nombre}</td>
-                                    <td class="col-total">$${new Intl.NumberFormat('es-CO').format(item.total)}</td>
-                                </tr>
-                            `;
-                        });
-
-                        let pagosHtml = '';
-                        if (valEfectivo > 0) pagosHtml += `<tr><td class="text-left uppercase">EFECTIVO</td><td class="text-right">$${new Intl.NumberFormat('es-CO').format(valEfectivo)}</td></tr>`;
-                        if (valTarjeta > 0) pagosHtml += `<tr><td class="text-left uppercase">TARJETA</td><td class="text-right">$${new Intl.NumberFormat('es-CO').format(valTarjeta)}</td></tr>`;
-                        if (valQr > 0) pagosHtml += `<tr><td class="text-left uppercase">QR / TRANSF</td><td class="text-right">$${new Intl.NumberFormat('es-CO').format(valQr)}</td></tr>`;
-
-                        let cambioHtml = '';
-                        const change = Math.max(0, received - total);
-                        if (change > 0) {
-                            cambioHtml = `<tr><td class="text-left uppercase font-bold mt-2">CAMBIO</td><td class="text-right font-bold mt-2">$${new Intl.NumberFormat('es-CO').format(change)}</td></tr>`;
+                    // La ventana se abre dentro del clic (evita el bloqueo de ventanas
+                    // emergentes) pero solo muestra el recibo si el servidor confirma el cobro.
+                    const quiereImprimir = confirm('¿Desea imprimir el recibo cuando el cobro quede confirmado?');
+                    let ventanaRecibo = null;
+                    if (quiereImprimir) {
+                        try {
+                            ventanaRecibo = window.open('', '_blank', 'width=400,height=600');
+                            if (ventanaRecibo) {
+                                ventanaRecibo.document.write('<p style="font-family:monospace;padding:16px">Confirmando el cobro con el servidor...</p>');
+                            }
+                        } catch (err) {
+                            ventanaRecibo = null;
                         }
-
-                        const dateStr = new Date().toLocaleString('es-CO', {day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit'});
-
-                        const html = `
-<!DOCTYPE html>
-<html lang="es">
-<head>
-    <meta charset="UTF-8">
-    <title>Ticket #${orderNumber}</title>
-    <style>
-        @page { margin: 0; padding: 0; }
-        body { font-family: 'Courier New', Courier, monospace; font-size: 10px; color: #000; margin: 0 auto; padding: 5px; width: 200px; }
-        .text-center { text-align: center; } .text-right { text-align: right; } .text-left { text-align: left; }
-        .font-bold { font-weight: bold; } .uppercase { text-transform: uppercase; }
-        .mb-1 { margin-bottom: 5px; } .mb-2 { margin-bottom: 10px; } .mt-2 { margin-top: 10px; }
-        .divider { border-bottom: 1px dashed #000; margin: 5px 0; }
-        .logo { max-width: 170px; width: 100%; height: auto; margin: -10px auto -10px auto; display: block; object-fit: contain; }
-        table { width: 100%; border-collapse: collapse; }
-        table th, table td { padding: 2px 0; vertical-align: top; }
-        .col-qty { width: 15%; } .col-desc { width: 55%; } .col-total { width: 30%; text-align: right; }
-    </style>
-</head>
-<body>
-    <div class="text-center mb-2">
-        <img src="${logoSrc}" class="logo" alt="Logo">
-        <div class="font-bold uppercase">ESENCIA RETRO</div>
-        <div>NIT: 1,007,450,540</div>
-        <div>Tel: 3162218491 - 3209180085</div>
-        <div>Ciudad Soacha San Mateo</div>
-        <div>Correo: esenciaretro10@gmail.com</div>
-    </div>
-    <div class="divider"></div>
-    <div class="mb-2">
-        <div><span class="font-bold">Ticket:</span> #${orderNumber}</div>
-        <div><span class="font-bold">Fecha:</span> ${dateStr}</div>
-        <div><span class="font-bold">Mesa:</span> ${mesaNombre}</div>
-    </div>
-    <div class="divider"></div>
-    <table class="mb-2">
-        <thead>
-            <tr><th class="text-left col-qty">Cant</th><th class="text-left col-desc">Producto</th><th class="text-right col-total">Total</th></tr>
-        </thead>
-        <tbody>
-            ${itemsHtml}
-        </tbody>
-    </table>
-    <div class="divider"></div>
-    <table class="mb-2 font-bold">
-        <tr><td class="text-left uppercase">Total a Pagar</td><td class="text-right">$${new Intl.NumberFormat('es-CO').format(total)}</td></tr>
-    </table>
-    <div class="divider"></div>
-    <table class="mb-2">
-        ${pagosHtml}
-        ${cambioHtml}
-    </table>
-    <div class="divider"></div>
-    <div class="text-center mt-2">
-        <div class="font-bold uppercase mb-1">¡Gracias por su visita!</div>
-        <div>Vuelva pronto</div>
-    </div>
-    <script>
-        window.onload = function() { window.print(); }
-        window.onafterprint = function() { window.close(); }
-    <\/script>
-</body>
-</html>`;
-                        printWindow.document.open();
-                        printWindow.document.write(html);
-                        printWindow.document.close();
-
-                        showLoader('Procesando pago...');
-                        this.submit();
-                    } else {
-                        showLoader('Procesando pago...');
-                        this.submit();
                     }
+                    const cerrarVentana = () => { try { if (ventanaRecibo && !ventanaRecibo.closed) ventanaRecibo.close(); } catch (err) {} };
+                    const reactivar = () => {
+                        checkoutForm.dataset.enviando = '0';
+                        if (botonPagar) botonPagar.disabled = false;
+                    };
+
+                    showLoader('Procesando pago...');
+                    let respuesta = null;
+                    let datos = {};
+                    try {
+                        respuesta = await fetch(checkoutForm.action, {
+                            method: 'POST',
+                            body: new FormData(checkoutForm),
+                            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                            credentials: 'same-origin',
+                        });
+                        datos = await respuesta.json().catch(() => ({}));
+                    } catch (err) {
+                        hideLoader();
+                        cerrarVentana();
+                        reactivar();
+                        mostrarAviso('No se pudo confirmar el cobro por un problema de conexión. Vuelve a pulsar "Finalizar pago" sin cambiar los montos: si ya se había registrado, no se cobrará dos veces.');
+                        return;
+                    }
+                    hideLoader();
+
+                    if (respuesta.ok && datos && datos.success && datos.factura_id) {
+                        const abierto = quiereImprimir ? abrirRecibo(datos.factura_id, ventanaRecibo) : false;
+                        mostrarCobroConfirmado(datos, quiereImprimir, abierto);
+                        return;
+                    }
+
+                    // Cobro rechazado: no se imprime nada
+                    cerrarVentana();
+                    let mensaje = (datos && datos.message) || '';
+                    if (datos && datos.errors) {
+                        const primero = Object.values(datos.errors)[0];
+                        if (Array.isArray(primero) && primero.length) mensaje = primero[0];
+                    }
+                    if (respuesta.status === 419) {
+                        mostrarAviso('La sesión expiró. Recarga la página e inicia sesión de nuevo; el cobro no se registró.');
+                        return;
+                    }
+                    reactivar();
+                    mostrarAviso(mensaje || ('El cobro no se registró (error ' + respuesta.status + '). Revisa los datos e inténtalo de nuevo.'));
                 });
             }
         });
+
+        function hideLoader() {
+            const loader = document.getElementById('global-loader');
+            if (loader) {
+                loader.classList.add('opacity-0', 'pointer-events-none');
+                loader.classList.remove('opacity-100');
+            }
+        }
 
         // Global Loading Screen Functions for Checkout
         function showLoader(text = 'Procesando...') {
