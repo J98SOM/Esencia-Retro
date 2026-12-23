@@ -995,6 +995,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         Route::get('/descuentos', [DescuentoController::class, 'index'])->name('descuentos');
         Route::post('/descuentos', [DescuentoController::class, 'store'])->name('descuentos.store');
         Route::post('/descuentos/vista-previa', [DescuentoController::class, 'vistaPrevia'])->name('descuentos.vista_previa');
+        Route::get('/descuentos/productos', [DescuentoController::class, 'buscarProductos'])->name('descuentos.productos');
         Route::post('/descuentos/{id}', [DescuentoController::class, 'update'])->whereNumber('id')->name('descuentos.update');
         Route::post('/descuentos/{id}/estado', [DescuentoController::class, 'estado'])->whereNumber('id')->name('descuentos.estado');
         Route::post('/descuentos/{id}/archivar', [DescuentoController::class, 'archivar'])->whereNumber('id')->name('descuentos.archivar');

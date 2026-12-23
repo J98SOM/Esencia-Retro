@@ -26,10 +26,15 @@ use Throwable;
  */
 class DescuentoController extends Controller
 {
+    /** Letras mínimas y resultados máximos del buscador de productos del formulario. */
+    public const BUSQUEDA_MINIMA = 2;
+
+    public const BUSQUEDA_LIMITE = 20;
+
     public function index(Request $request)
     {
         $dia = $this->dia($request->query('dia'));
-        $promociones = Promocion::activos()->with(['dias', 'alcances.producto:id,nombre,archivado_at'])->orderBy('nombre')->orderBy('id')->get();
+        $promociones = Promocion::activos()->with(['dias', 'alcances.producto:id,nombre,categoria,precio,archivado_at'])->orderBy('nombre')->orderBy('id')->get();
         $vigentesAhora = PreciosPromocionales::vigentes(PreciosPromocionales::ahora())->pluck('id')->all();
         $delDia = PreciosPromocionales::vigentes($dia);
         $productos = Producto::activos()->orderBy('nombre')->get(['id', 'nombre', 'categoria', 'precio']);
@@ -62,7 +67,6 @@ class DescuentoController extends Controller
             'dia' => $dia,
             'delDia' => $delDia->pluck('id')->all(),
             'preciosDelDia' => $preciosDelDia,
-            'productos' => $productos,
             'categorias' => GestionPromociones::categoriasDelCatalogo(),
         ]);
     }
@@ -97,6 +101,52 @@ class DescuentoController extends Controller
         $promocion = GestionPromociones::archivar($id, $request->input('version'), $request->user());
 
         return $this->respuesta($request, $promocion, 'Promoción archivada: ya no se aplica y se conserva en el historial de ventas.');
+    }
+
+    /**
+     * Buscador del formulario (productos específicos): coincidencias por nombre
+     * entre los productos activos, limitadas y en una sola consulta. El
+     * navegador nunca recibe el catálogo completo. Los productos archivados no se
+     * ofrecen; los que ya tenía una promoción se cargan con ella al editarla.
+     */
+    public function buscarProductos(Request $request)
+    {
+        $texto = $request->query('q');
+        $texto = is_string($texto) ? mb_substr(trim((string) preg_replace('/\s+/u', ' ', $texto)), 0, 80) : '';
+        if (mb_strlen($texto) < self::BUSQUEDA_MINIMA) {
+            return response()->json(['q' => $texto, 'productos' => [], 'hay_mas' => false, 'minimo' => self::BUSQUEDA_MINIMA]);
+        }
+
+        $literal = addcslashes($texto, '\\%_');
+        $filas = Producto::activos()
+            ->where('nombre', 'like', '%'.$literal.'%')
+            // Primero los que empiezan por el texto buscado
+            ->orderByRaw('CASE WHEN nombre LIKE ? THEN 0 ELSE 1 END', [$literal.'%'])
+            ->orderBy('nombre')->orderBy('id')
+            ->limit(self::BUSQUEDA_LIMITE + 1)
+            ->get(['id', 'nombre', 'categoria', 'precio', 'archivado_at']);
+
+        return response()->json([
+            'q' => $texto,
+            'productos' => $filas->take(self::BUSQUEDA_LIMITE)->map(fn (Producto $p) => self::productoJson($p))->values(),
+            'hay_mas' => $filas->count() > self::BUSQUEDA_LIMITE,
+            'minimo' => self::BUSQUEDA_MINIMA,
+        ]);
+    }
+
+    /** Datos de un producto para el selector (precio en centavos exactos y texto). */
+    public static function productoJson(Producto $p): array
+    {
+        $centavos = Dinero::desdeBaseDeDatos($p->getRawOriginal('precio'));
+
+        return [
+            'id' => $p->id,
+            'nombre' => $p->nombre,
+            'categoria' => $p->categoria,
+            'precio_centavos' => $centavos,
+            'precio_texto' => Dinero::formato($centavos),
+            'archivado' => $p->estaArchivado(),
+        ];
     }
 
     /** Precios resultantes de los datos del formulario (sin guardar), para todo el catálogo activo. */

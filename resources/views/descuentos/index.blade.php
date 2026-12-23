@@ -44,7 +44,8 @@
         'dias_semana' => $p->dias->pluck('dia_semana')->filter()->map(fn ($d) => (int) $d)->values(),
         'dias_mes' => $p->dias->pluck('dia_mes')->filter()->map(fn ($d) => (int) $d)->values(),
         'fechas' => $p->dias->pluck('fecha')->filter()->map(fn ($f) => substr((string) $f, 0, 10))->values(),
-        'productos' => $p->alcances->pluck('producto_id')->filter()->map(fn ($id) => (int) $id)->values(),
+        // Productos ya asociados (incluidos los archivados después): se cargan en la tabla al editar
+        'productos' => $p->alcances->filter(fn ($a) => $a->producto_id && $a->producto)->map(fn ($a) => \App\Http\Controllers\DescuentoController::productoJson($a->producto))->values(),
         'categorias' => $p->alcances->pluck('categoria')->filter()->values(),
     ];
 @endphp
@@ -209,6 +210,9 @@
         'urlCrear' => route('admin.descuentos.store'),
         'urlActualizar' => url('/admin/descuentos'),
         'urlVistaPrevia' => route('admin.descuentos.vista_previa'),
+        'urlBuscarProductos' => route('admin.descuentos.productos'),
+        'busquedaMinima' => \App\Http\Controllers\DescuentoController::BUSQUEDA_MINIMA,
+        'maxProductos' => \App\Support\Descuentos\GestionPromociones::MAX_PRODUCTOS,
     ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) !!}</script>
     @vite('resources/js/pages/descuentos.js')
 </div>
@@ -272,16 +276,39 @@
                     <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="alcance" value="productos" class="{{ $claseOpcion }}"> Productos específicos</label>
                     <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="alcance" value="categorias" class="{{ $claseOpcion }}"> Categorías completas</label>
                 </div>
-                <div data-panel-alcance="productos" class="hidden">
-                    <input type="text" id="promo-buscar-producto" placeholder="Buscar producto..." class="w-full mb-2 {{ $claseCampo }} px-4 py-2 text-sm">
-                    <div class="max-h-48 overflow-y-auto grid sm:grid-cols-2 gap-1" id="promo-productos">
-                        @foreach($productos as $producto)
-                            <label class="flex items-center gap-2 text-sm px-2 py-1 rounded hover:bg-white/5" data-nombre="{{ mb_strtolower($producto->nombre) }}">
-                                <input type="checkbox" name="productos[]" value="{{ $producto->id }}" class="{{ $claseCasilla }}">
-                                {{ $producto->nombre }} <span class="text-xs text-slate-500">{{ Dinero::formato(Dinero::desdeBaseDeDatos($producto->getRawOriginal('precio'))) }}</span>
-                            </label>
-                        @endforeach
+                <div data-panel-alcance="productos" class="hidden space-y-3" id="promo-selector-productos">
+                    <div class="relative">
+                        <label for="promo-buscar-producto" class="sr-only">Buscar producto por nombre</label>
+                        <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-lg pointer-events-none" aria-hidden="true">search</span>
+                        <input type="search" id="promo-buscar-producto" autocomplete="off" spellcheck="false" maxlength="80"
+                            role="combobox" aria-expanded="false" aria-controls="promo-resultados" aria-autocomplete="list" aria-describedby="promo-busqueda-estado"
+                            placeholder="Escribe el nombre del producto..." class="w-full {{ $claseCampo }} pl-10 pr-4 py-2 text-sm">
+                        <div id="promo-resultados" role="listbox" aria-label="Productos encontrados"
+                            class="hidden absolute z-20 left-0 right-0 mt-1 max-h-64 overflow-y-auto rounded-xl bg-surface-container-high border border-white/10 shadow-2xl"></div>
                     </div>
+                    <p id="promo-busqueda-estado" class="text-xs text-slate-500 flex items-center gap-2" aria-live="polite" data-estado="inicial">Escribe al menos {{ \App\Http\Controllers\DescuentoController::BUSQUEDA_MINIMA }} letras para buscar en el catálogo.</p>
+                    <div class="rounded-xl border border-white/10 overflow-hidden">
+                        <div class="flex items-center justify-between gap-2 px-3 py-2 bg-white/[0.03] border-b border-white/10">
+                            <p class="text-xs font-bold uppercase tracking-widest text-slate-400">Productos seleccionados</p>
+                            <span class="px-2 py-0.5 rounded-full bg-primary/15 text-primary text-xs font-black" id="promo-seleccionados-total" aria-live="polite">0</span>
+                        </div>
+                        <div class="overflow-x-auto max-h-72 overflow-y-auto">
+                            <table class="w-full text-left text-sm" id="promo-tabla-productos">
+                                <thead class="sticky top-0 bg-surface-container-low">
+                                    <tr class="text-slate-400 text-[10px] uppercase tracking-widest border-b border-white/10">
+                                        <th class="px-3 py-2 font-bold">Producto</th>
+                                        <th class="px-3 py-2 font-bold hidden sm:table-cell">Categoría</th>
+                                        <th class="px-3 py-2 font-bold text-right whitespace-nowrap">Precio</th>
+                                        <th class="px-3 py-2 font-bold text-right whitespace-nowrap">Con descuento</th>
+                                        <th class="px-3 py-2 font-bold text-right"><span class="sr-only">Acción</span></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="promo-productos-seleccionados"></tbody>
+                            </table>
+                            <p id="promo-sin-seleccion" class="px-3 py-6 text-sm text-slate-500 text-center">Aún no hay productos seleccionados. Búscalos por nombre y pulsa el resultado para agregarlo.</p>
+                        </div>
+                    </div>
+                    <p class="text-xs text-slate-500">El precio con descuento es una referencia del porcentaje escrito; el servidor lo calcula y lo valida al guardar y en la vista previa.</p>
                 </div>
                 <div data-panel-alcance="categorias" class="hidden flex flex-wrap gap-3">
                     @foreach($categorias as $categoria)
