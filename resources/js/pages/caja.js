@@ -22,6 +22,7 @@
  * - El recibo se muestra únicamente con el id de la factura confirmada.
  * - Los nombres de productos se insertan siempre como texto (nunca como HTML).
  */
+import EsenciaDialogo from '../dialogo.js';
 import {
     anchoPreferido,
     cerrarVentana,
@@ -714,9 +715,15 @@ function iniciarCaja(cfg) {
         actualizarTotales();
     }));
     el.cobrar.addEventListener('click', iniciarCobro);
-    el.vaciar.addEventListener('click', () => {
+    el.vaciar.addEventListener('click', async () => {
         if (bloqueado() || !lineas.length) return;
-        if (!window.confirm('¿Quitar todos los productos de esta venta?')) return;
+        const vaciar = await EsenciaDialogo.confirmar({
+            tipo: 'peligro',
+            titulo: 'Vaciar venta',
+            mensaje: '¿Quitar todos los productos de esta venta?',
+            confirmar: 'Quitar todo',
+        });
+        if (!vaciar || bloqueado()) return;
         lineas = [];
         camposPago.forEach((c) => { c.value = ''; });
         avisar('');

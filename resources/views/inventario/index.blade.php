@@ -100,7 +100,7 @@
                                     <button type="button" onclick="openAjusteModal({{ $i->id }}, '{{ addslashes($i->nombre) }}', {{ (int) $i->stock_inicial }}, '{{ $i->unidad_medida }}')"
                                         class="text-xs font-bold text-secondary-fixed-dim hover:text-white bg-white/5 hover:bg-white/10 px-3 py-1.5 rounded-lg transition-all">Ajustar stock</button>
                                     <a href="{{ route('admin.inventario.movimientos', ['id' => $i->id]) }}" class="text-xs font-bold text-outline hover:text-white bg-white/5 hover:bg-white/10 px-3 py-1.5 rounded-lg transition-all">Historial</a>
-                                    <form method="POST" action="{{ route('admin.inventario.delete', ['id' => $i->id]) }}" onsubmit="return confirm('¿Eliminar insumo? Si tiene movimientos registrados se archivará para conservar su historial.')">
+                                    <form method="POST" action="{{ route('admin.inventario.delete', ['id' => $i->id]) }}" data-confirmar-titulo="Eliminar insumo" data-confirmar-boton="Eliminar" data-confirmar="¿Eliminar el insumo {{ $i->nombre }}? Si tiene movimientos registrados se archivará para conservar su historial.">
                                         @csrf
                                         <button type="submit" class="text-xs font-bold text-error hover:text-white bg-error/10 hover:bg-error px-3 py-1.5 rounded-lg transition-all">Eliminar</button>
                                     </form>

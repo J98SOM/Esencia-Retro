@@ -35,7 +35,7 @@
         </div>
         @if(!$isMesero)
         <div class="flex items-center gap-4">
-            <button @if(isset($factura) && $factura->id) onclick="window.open('{{ route('admin.pos.receipt', $factura->id) }}', '_blank', 'width=400,height=600')" @else onclick="alert('No hay una factura activa para imprimir.')" @endif class="bg-surface-container-high hover:bg-surface-bright text-on-surface p-3 rounded-xl transition-colors font-bold flex items-center gap-2">
+            <button @if(isset($factura) && $factura->id) onclick="window.open('{{ route('admin.pos.receipt', $factura->id) }}', '_blank', 'width=400,height=600')" @else onclick="EsenciaDialogo.avisar({ tipo: 'aviso', titulo: 'Pre-cuenta', mensaje: 'No hay una factura activa para imprimir.' })" @endif class="bg-surface-container-high hover:bg-surface-bright text-on-surface p-3 rounded-xl transition-colors font-bold flex items-center gap-2">
                 <span class="material-symbols-outlined">print</span>
                 Imprimir Pre-cuenta
             </button>
@@ -419,9 +419,9 @@
                 .then(res => res.json())
                 .then(data => {
                     if (!data.success) {
-                        alert(data.message || 'No se pudo agregar al pedido.');
-                        // Precio o promoción cambiaron: se recarga para mostrar los importes vigentes
-                        if (data.codigo === 'precio_cambiado') window.location.reload();
+                        // Precio o promoción cambiaron: tras el aviso se recarga para mostrar los importes vigentes
+                        EsenciaDialogo.avisar({ tipo: 'error', titulo: 'No se agregó al pedido', mensaje: data.message || 'No se pudo agregar al pedido.' })
+                            .then(() => { if (data.codigo === 'precio_cambiado') window.location.reload(); });
                         return;
                     }
                     if (data.success) {
@@ -475,7 +475,7 @@
                             const primero = Object.values(data.errors)[0];
                             if (Array.isArray(primero) && primero.length) mensaje = primero[0];
                         }
-                        alert(mensaje);
+                        EsenciaDialogo.avisar({ tipo: 'error', titulo: 'No se actualizó el petaco', mensaje });
                         refreshPedidoUI(); // muestra la composición vigente (y su nueva versión)
                         return;
                     }
@@ -517,9 +517,9 @@
                     .then(res => res.json())
                     .then(data => {
                         if (!data.success) {
-                            alert(data.message || 'No se pudo actualizar el pedido.');
-                            // El precio de las unidades adicionales cambió: se recarga para mostrar el vigente
-                            if (data.codigo === 'precio_cambiado') window.location.reload();
+                            // El precio de las unidades adicionales cambió: tras el aviso se recarga para mostrar el vigente
+                            EsenciaDialogo.avisar({ tipo: 'error', titulo: 'No se actualizó el pedido', mensaje: data.message || 'No se pudo actualizar el pedido.' })
+                                .then(() => { if (data.codigo === 'precio_cambiado') window.location.reload(); });
                             return;
                         }
                         if (data.success) {

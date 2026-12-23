@@ -6,7 +6,7 @@
     <title>Checkout - Esencia Retro</title>
     <link rel="icon" type="image/png" href="{{ asset('img/icon.png') }}">
     {{-- Recibos POS: ancho de rollo preferido (58/80 mm) y apertura segura de la ventana --}}
-    @vite(['resources/js/pos-printer.js', 'resources/js/cobros-pendientes.js'])
+    @vite(['resources/js/pos-printer.js', 'resources/js/cobros-pendientes.js', 'resources/js/dialogo.js'])
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet"/>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
@@ -417,7 +417,7 @@
             const formatoPesos = (v) => '$' + new Intl.NumberFormat('es-CO').format(Math.round(Number(v) || 0));
 
             function mostrarAviso(texto) {
-                if (!avisoCobro) { alert(texto); return; }
+                if (!avisoCobro) { window.EsenciaDialogo?.avisar({ tipo: 'error', titulo: 'Cobro', mensaje: texto }); return; }
                 avisoCobro.textContent = texto;
                 avisoCobro.classList.remove('hidden');
             }
@@ -539,7 +539,14 @@
 
                     // La ventana se abre dentro del clic (evita el bloqueo de ventanas
                     // emergentes) pero solo muestra el recibo si el servidor confirma el cobro.
-                    const quiereImprimir = confirm('¿Desea imprimir el recibo cuando el cobro quede confirmado?');
+                    // "Imprimir" es un clic propio: la ventana se abre dentro de esa activación del usuario.
+                    const quiereImprimir = !window.EsenciaDialogo ? false : await window.EsenciaDialogo.confirmar({
+                        tipo: 'info',
+                        titulo: 'Recibo',
+                        mensaje: '¿Desea imprimir el recibo cuando el cobro quede confirmado?',
+                        confirmar: 'Imprimir',
+                        cancelar: 'No imprimir',
+                    });
                     let ventanaRecibo = null;
                     if (quiereImprimir) {
                         try {

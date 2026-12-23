@@ -14,6 +14,8 @@ export default defineConfig({
                 'resources/js/pages/caja.js',
                 'resources/js/pos-printer.js',
                 'resources/js/cobros-pendientes.js',
+                // Confirmaciones y avisos propios (también en checkout, que no usa el layout admin)
+                'resources/js/dialogo.js',
                 // Cocina: lista de pedidos en tiempo real (ver resources/views/cocina/index.blade.php)
                 'resources/js/pages/cocina.js',
                 // Descuentos programados (ver resources/views/descuentos/index.blade.php)

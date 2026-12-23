@@ -1,3 +1,5 @@
+import EsenciaDialogo from './dialogo.js';
+
 /* ============================================================
    Alquiler de Salón — Lógica JavaScript dedicada
    ============================================================ */
@@ -385,7 +387,7 @@ function limpiarFormulario() {
 }
 
 /** Muestra un toast de confirmación al guardar */
-function guardarFactura() {
+async function guardarFactura() {
     // Construir el objeto invoice
     const invoice = {
         no: document.getElementById('factura-no')?.value || '',
@@ -471,12 +473,17 @@ function guardarFactura() {
     }
 
     if (errors.length > 0) {
-        alert('Corrige los siguientes campos antes de guardar:\n\n- ' + errors.join('\n- '));
+        await EsenciaDialogo.avisar({ tipo: 'error', titulo: 'Corrige antes de guardar', mensaje: errors });
         return;
     }
 
-    const confirmMsg = isEditing ? '¿Desea actualizar esta factura?' : '¿Desea crear la factura de alquiler?';
-    if (!window.confirm(confirmMsg)) {
+    const confirmado = await EsenciaDialogo.confirmar({
+        tipo: 'aviso',
+        titulo: isEditing ? 'Actualizar factura' : 'Crear factura',
+        mensaje: isEditing ? '¿Desea actualizar esta factura?' : '¿Desea crear la factura de alquiler?',
+        confirmar: isEditing ? 'Actualizar' : 'Crear',
+    });
+    if (!confirmado) {
         return;
     }
 
@@ -525,7 +532,7 @@ function nuevaClave() {
 }
 
 /** Registra un anticipo o abono del alquiler guardado. */
-function registrarPago() {
+async function registrarPago() {
     const urls = window.ALQUILER_URLS || {};
     if (!urls.pagos) return;
     const metodo = document.getElementById('pago-metodo')?.value || '';
@@ -536,7 +543,13 @@ function registrarPago() {
     if (!valor || valor <= 0) { showToast('Indica un valor mayor que cero', true); return; }
     if (saldo && valor > saldo + 0.001) { showToast('El pago no puede superar el saldo pendiente', true); return; }
     const etiqueta = document.getElementById('pago-metodo')?.selectedOptions?.[0]?.text || metodo;
-    if (!window.confirm(`¿Registrar un pago de ${formatCOP(valor)} en ${etiqueta}?`)) return;
+    const confirmado = await EsenciaDialogo.confirmar({
+        tipo: 'aviso',
+        titulo: 'Registrar pago',
+        mensaje: `¿Registrar un pago de ${formatCOP(valor)} en ${etiqueta}?`,
+        confirmar: 'Registrar',
+    });
+    if (!confirmado) return;
 
     // La misma clave se reutiliza si el intento anterior no obtuvo respuesta (reconexión)
     clavePagoPendiente = clavePagoPendiente || nuevaClave();

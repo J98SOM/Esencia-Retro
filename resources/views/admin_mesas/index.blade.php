@@ -104,7 +104,7 @@
                             @endif
                         @endif
                         @can('mesas.administrar')
-                        <form method="POST" action="{{ route('admin.mesas.delete', ['id' => $m->id]) }}" onsubmit="return confirm('¿Eliminar mesa? Si tiene facturas anteriores se archivará para conservar su historial. Con un pedido pendiente no se puede eliminar.')">
+                        <form method="POST" action="{{ route('admin.mesas.delete', ['id' => $m->id]) }}" data-confirmar-titulo="Eliminar mesa" data-confirmar-boton="Eliminar" data-confirmar="¿Eliminar la mesa {{ $m->nombre }}? Si tiene facturas anteriores se archivará para conservar su historial. Con un pedido pendiente no se puede eliminar.">
                             @csrf
                             <button type="submit" class="w-full py-2 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-colors">Eliminar</button>
                         </form>

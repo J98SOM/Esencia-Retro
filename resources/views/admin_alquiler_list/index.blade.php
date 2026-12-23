@@ -108,7 +108,7 @@
 
                                     <!-- Eliminar (no se ofrece si el alquiler tiene pagos o datos históricos de pago) -->
                                     @if(! $cuenta?->bloqueaEliminacion())
-                                    <form action="{{ route('admin.alquiler.delete', $f->id) }}" method="POST" onsubmit="return confirm('¿Eliminar factura #{{ $f->numero_orden }}?');" class="inline">
+                                    <form action="{{ route('admin.alquiler.delete', $f->id) }}" method="POST" data-confirmar-titulo="Eliminar factura" data-confirmar-boton="Eliminar" data-confirmar="¿Eliminar la factura de alquiler #{{ $f->numero_orden }}?" class="inline">
                                         @csrf
                                         @method('DELETE')
                                         <button type="submit" class="px-3 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold uppercase tracking-wider hover:bg-red-500 hover:text-white transition-all">Eliminar</button>

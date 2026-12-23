@@ -98,7 +98,7 @@
                                 class="w-8 h-8 rounded-lg flex items-center justify-center bg-white/5 text-white hover:bg-primary/20 hover:text-primary transition-colors">
                                 <span class="material-symbols-outlined text-sm">edit</span>
                             </button>
-                            <form method="POST" action="{{ route('admin.productos.delete', ['id' => $p->id]) }}" onsubmit="return confirm('¿Eliminar producto? Si ya se vendió, se archivará: dejará de estar disponible y se conservará en las facturas anteriores.')">
+                            <form method="POST" action="{{ route('admin.productos.delete', ['id' => $p->id]) }}" data-confirmar-titulo="Eliminar producto" data-confirmar-boton="Eliminar" data-confirmar="¿Eliminar el producto {{ $p->nombre }}? Si ya se vendió, se archivará: dejará de estar disponible y se conservará en las facturas anteriores.">
                                 @csrf
                                 <button type="submit" class="w-8 h-8 rounded-lg flex items-center justify-center bg-white/5 text-error hover:bg-error/20 transition-colors">
                                     <span class="material-symbols-outlined text-sm">delete</span>
