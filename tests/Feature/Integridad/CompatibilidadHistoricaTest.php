@@ -94,6 +94,31 @@ class CompatibilidadHistoricaTest extends TestCase
         $this->assertSame(2, array_sum($r->viewData('afluencia')));
     }
 
+    public function test_aviso_de_datos_historicos_no_muestra_directivas_blade_como_texto(): void
+    {
+        // Antes: "pedido@if(...)" y "hora@endif" no se compilaban y aparecían literalmente en la pantalla
+        $this->actingAs($this->admin());
+        $this->historicas();
+
+        $html = $this->get('/admin/reportes?periodo=diario')->assertOk()->getContent();
+        $this->assertStringContainsString('(creación del pedido; 1 solo con la fecha, sin hora, y no aparecen en la afluencia por hora).', $html);
+        $this->assertDoesNotMatchRegularExpression('/@(if|elseif|else|endif)\b/', $html);
+        $this->assertStringNotContainsString("\$cd['sin_hora']", $html);
+    }
+
+    public function test_aviso_sin_ventas_sin_hora_omite_el_detalle(): void
+    {
+        $this->actingAs($this->admin());
+        $mesa = $this->mesaNormal();
+        $f = Factura::create(['tipo' => 'pos', 'numero_orden' => '0010', 'fecha' => now()->toDateString(), 'mesa_id' => $mesa->id, 'estatus' => 'pagado', 'monto_total' => 10000, 'cambio' => 0]);
+        MetodoPago::create(['factura_id' => $f->id, 'metodo' => 'efectivo', 'valor' => 10000]);
+
+        $html = $this->get('/admin/reportes?periodo=diario')->assertOk()->getContent();
+        $this->assertStringContainsString('1 venta(s) sin fecha de cobro registrada: su fecha es estimada (creación del pedido).', $html);
+        $this->assertStringNotContainsString('solo con la fecha, sin hora', $html);
+        $this->assertDoesNotMatchRegularExpression('/@(if|elseif|else|endif)\b/', $html);
+    }
+
     public function test_cierres_historicos_se_conservan(): void
     {
         $this->actingAs($this->admin());
