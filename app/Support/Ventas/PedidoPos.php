@@ -13,6 +13,8 @@ use App\Models\User;
 use App\Support\Catalogo\ValidacionProducto;
 use App\Support\Cocina\PedidosCocina;
 use App\Support\Consecutivos;
+use App\Support\Descuentos\PrecioComercial;
+use App\Support\Descuentos\PreciosPromocionales;
 use App\Support\Dinero;
 use App\Support\EstadoFactura;
 use Illuminate\Support\Facades\DB;
@@ -163,7 +165,7 @@ final class PedidoPos
      *
      * @return array<int, string> descripción de lo agregado ("2x Cerveza")
      */
-    public static function agregar(Factura $factura, ?Mesa $mesa, array $lineas): array
+    public static function agregar(Factura $factura, ?Mesa $mesa, array $lineas, array $preciosEsperados = []): array
     {
         self::exigirTransaccion();
         self::exigirMesaActiva($mesa);
@@ -189,28 +191,41 @@ final class PedidoPos
             self::exigirVendible($vigentes[$id], true);
         }
 
+        // Precio comercial vigente de cada producto principal (promociones con bloqueo
+        // compartido: un cambio de promoción en curso espera o se ve completo). Las
+        // bebidas de un petaco no tienen precio propio ni descuento adicional.
+        $principales = [];
+        foreach ($lineas as $linea) {
+            $principales[$linea['producto']->id] = $vigentes[$linea['producto']->id];
+        }
+        $precios = $esAdmin ? [] : PreciosPromocionales::resolver($principales, null, true);
+
         foreach ($lineas as ['producto' => $producto, 'cantidad' => $cantidad, 'componentes' => $componentes]) {
             $producto = $vigentes[$producto->id];
-            $precio = $esAdmin ? '0.00' : Dinero::aDecimal(Dinero::desdeBaseDeDatos($producto->getRawOriginal('precio')));
+            // Mesas administrativas: consumo a precio 0, sin promociones
+            $comercial = $esAdmin ? PrecioComercial::sinPromocion(0) : $precios[$producto->id];
+            // Mesas administrativas: el consumo vale 0 y el precio del menú no aplica
+            if (! $esAdmin && array_key_exists($producto->id, $preciosEsperados) && $preciosEsperados[$producto->id] !== $comercial->finalCentavos()) {
+                throw self::precioCambiado($producto->nombre, $preciosEsperados[$producto->id], $comercial);
+            }
 
             if ($producto->esPetaco()) {
                 $item = ProductoXFactura::create([
                     'producto_id' => $producto->id,
                     'factura_id' => $factura->id,
                     'cantidad' => $cantidad,
-                    'precio_unitario' => $precio,
                     'descripcion' => $producto->nombre,
-                ]);
+                ] + $comercial->atributosLinea());
                 EstatusXFactura::create(['productosxfactura_id' => $item->id, 'estatus' => 'pendiente']);
                 foreach ($componentes as $componente) {
                     PetacoProducto::create($componente + ['productosxfactura_id' => $item->id]);
                 }
             } else {
-                // Solo se acumula en un ítem PENDIENTE del mismo producto y con el mismo
-                // precio registrado: las unidades nuevas nunca se mezclan con unidades ya
-                // entregadas o en preparación (quedarían marcadas como preparadas) ni
-                // cambian el precio de lo ya registrado.
-                $existente = self::itemPendienteAcumulable($factura, $producto->id, $precio);
+                // Solo se acumula en un ítem PENDIENTE del mismo producto y con la misma
+                // información comercial (precio original, promoción, porcentaje y precio
+                // final): las unidades nuevas nunca se mezclan con unidades ya entregadas
+                // o en preparación ni cambian el precio de lo ya registrado.
+                $existente = self::itemPendienteAcumulable($factura, $producto->id, $comercial);
 
                 if ($existente) {
                     $existente->cantidad = bcadd((string) $existente->cantidad, (string) $cantidad, 2);
@@ -220,9 +235,8 @@ final class PedidoPos
                         'producto_id' => $producto->id,
                         'factura_id' => $factura->id,
                         'cantidad' => $cantidad,
-                        'precio_unitario' => $precio,
                         'descripcion' => $producto->nombre,
-                    ]);
+                    ] + $comercial->atributosLinea());
                     EstatusXFactura::create(['productosxfactura_id' => $item->id, 'estatus' => 'pendiente']);
                 }
             }
@@ -236,20 +250,20 @@ final class PedidoPos
     }
 
     /**
-     * Ítem pendiente (sin preparar) del producto con el mismo precio registrado, ya
-     * bloqueado, en el que se pueden acumular unidades nuevas; null si no hay.
+     * Ítem pendiente (sin preparar) del producto con la misma información comercial
+     * registrada (ver PrecioComercial::coincideCon), ya bloqueado, en el que se
+     * pueden acumular unidades nuevas; null si no hay.
      */
-    public static function itemPendienteAcumulable(Factura $factura, int $productoId, string $precio): ?ProductoXFactura
+    public static function itemPendienteAcumulable(Factura $factura, int $productoId, PrecioComercial $comercial): ?ProductoXFactura
     {
         $candidatos = ProductoXFactura::where('factura_id', $factura->id)
             ->where('producto_id', $productoId)
             ->orderByDesc('id')
             ->lockForUpdate()
             ->get();
-        $centavos = Dinero::desdeBaseDeDatos($precio);
 
         foreach ($candidatos as $item) {
-            if (Dinero::desdeBaseDeDatos($item->getRawOriginal('precio_unitario')) !== $centavos) {
+            if (! PrecioComercial::desdeLinea($item)->coincideCon($comercial)) {
                 continue;
             }
             if (PetacoProducto::where('productosxfactura_id', $item->id)->exists()) {
@@ -274,22 +288,28 @@ final class PedidoPos
     /**
      * Aumento de cantidad desde la edición del pedido (ítem y factura bloqueados).
      *
-     * - Ítem pendiente: se aumenta su cantidad (el observer descuenta la diferencia).
-     * - Ítem en preparación o entregado: el ítem NO cambia; las unidades nuevas se
-     *   registran como un ítem nuevo PENDIENTE con el mismo producto y el MISMO
-     *   precio unitario registrado de la línea editada (el total coincide con lo que
-     *   se veía en la línea). Un petaco nuevo copia las bebidas de la línea, que
-     *   deben seguir disponibles (no archivadas). El inventario se descuenta solo
-     *   por las unidades nuevas.
+     * Las unidades nuevas usan el precio comercial VIGENTE (precio del catálogo y
+     * promoción de hoy), nunca cambian el precio de las ya registradas:
+     * - Ítem pendiente con la misma información comercial vigente: se aumenta su
+     *   cantidad (el observer descuenta la diferencia).
+     * - En otro caso (ítem en preparación o entregado, o el precio o la promoción
+     *   cambiaron): el ítem NO cambia y las unidades nuevas forman un ítem nuevo
+     *   PENDIENTE con el precio vigente. Un petaco nuevo copia las bebidas de la
+     *   línea, que deben seguir disponibles (no archivadas). El inventario se
+     *   descuenta solo por las unidades nuevas.
+     * - Mesas administrativas: precio 0 sin promoción (regla de siempre).
+     * - $precioEsperado (centavos, opcional): el precio que la pantalla mostró para
+     *   las unidades nuevas; si ya no es el vigente, se rechaza (precio_cambiado).
      *
      * @return ProductoXFactura el ítem que recibió las unidades
      */
-    public static function aumentar(ProductoXFactura $item, Factura $factura, ?Mesa $mesa, int $unidades): ProductoXFactura
+    public static function aumentar(ProductoXFactura $item, Factura $factura, ?Mesa $mesa, int $unidades, ?int $precioEsperado = null): ProductoXFactura
     {
         self::exigirTransaccion();
         if ($unidades <= 0) {
             return $item;
         }
+        $producto = null;
         if ($item->producto_id) {
             $producto = Producto::whereKey($item->producto_id)->sharedLock()->first();
             if (! $producto) {
@@ -297,13 +317,28 @@ final class PedidoPos
             }
             self::exigirVendible($producto, true); // no se venden más unidades de un producto archivado
         }
-        $precio = $mesa?->es_admin ? '0.00' : Dinero::aDecimal(Dinero::desdeBaseDeDatos($item->getRawOriginal('precio_unitario')));
 
-        if (self::estadoPreparacion($item) === PedidosCocina::PENDIENTE) {
+        if ($mesa?->es_admin) {
+            $comercial = PrecioComercial::sinPromocion(0);
+        } elseif ($producto) {
+            $comercial = PreciosPromocionales::resolverUno($producto, null, true);
+        } else {
+            $comercial = PrecioComercial::desdeLinea($item); // línea sin producto del catálogo: su precio registrado
+        }
+        if ($precioEsperado !== null && ! $mesa?->es_admin && $precioEsperado !== $comercial->finalCentavos()) {
+            throw self::precioCambiado($producto?->nombre ?? (string) $item->descripcion, $precioEsperado, $comercial);
+        }
+
+        $pendiente = self::estadoPreparacion($item) === PedidosCocina::PENDIENTE;
+        if ($pendiente && $mesa?->es_admin) {
             $item->cantidad = bcadd(self::cantidad($item), (string) $unidades, 2);
-            if ($mesa?->es_admin) {
-                $item->precio_unitario = '0.00';
-            }
+            $item->forceFill($comercial->atributosLinea()); // consumo administrativo: siempre 0
+            $item->save();
+
+            return $item;
+        }
+        if ($pendiente && PrecioComercial::desdeLinea($item)->coincideCon($comercial)) {
+            $item->cantidad = bcadd(self::cantidad($item), (string) $unidades, 2);
             $item->save();
 
             return $item;
@@ -324,15 +359,78 @@ final class PedidoPos
             'producto_id' => $item->producto_id,
             'factura_id' => $factura->id,
             'cantidad' => $unidades,
-            'precio_unitario' => $precio,
             'descripcion' => $item->descripcion,
-        ]);
+        ] + $comercial->atributosLinea());
         EstatusXFactura::create(['productosxfactura_id' => $nuevo->id, 'estatus' => PedidosCocina::PENDIENTE]);
         foreach ($bebidas as $bebida) {
             PetacoProducto::create(['productosxfactura_id' => $nuevo->id, 'producto_id' => $bebida->producto_id, 'cantidad' => (int) $bebida->cantidad]);
         }
 
         return $nuevo;
+    }
+
+    /**
+     * Precio comercial que recibirían HOY unidades nuevas de cada línea (para
+     * informarlo antes de confirmar un aumento). Por lotes, sin bloqueos.
+     *
+     * @param  iterable<ProductoXFactura>  $items
+     * @return array<int, PrecioComercial> por id de ítem
+     */
+    public static function preciosParaUnidadesNuevas(iterable $items, ?Mesa $mesa): array
+    {
+        $porItem = [];
+        $productos = [];
+        foreach ($items as $item) {
+            if ($item->producto_id && $item->relationLoaded('producto') && $item->producto) {
+                $productos[$item->producto_id] = $item->producto;
+            }
+        }
+        if ($productos === [] && ! $mesa?->es_admin) {
+            $productos = Producto::whereIn('id', collect($items)->pluck('producto_id')->filter()->unique())->get()->keyBy('id')->all();
+        }
+        $vigentes = $mesa?->es_admin ? [] : PreciosPromocionales::resolver($productos);
+        foreach ($items as $item) {
+            $porItem[$item->id] = $mesa?->es_admin
+                ? PrecioComercial::sinPromocion(0)
+                : ($vigentes[$item->producto_id] ?? PrecioComercial::desdeLinea($item));
+        }
+
+        return $porItem;
+    }
+
+    /**
+     * Precios finales que mostró la pantalla [producto_id => monto] (opcional).
+     * Nunca fijan el precio: solo permiten rechazar una operación desactualizada.
+     *
+     * @return array<int, int> centavos por producto
+     */
+    public static function preciosEsperados(mixed $entrada): array
+    {
+        if ($entrada === null || $entrada === '' || $entrada === []) {
+            return [];
+        }
+        // El menú envía el precio mostrado de todo el catálogo (no solo lo elegido)
+        if (! is_array($entrada) || count($entrada) > 5000) {
+            throw ValidationException::withMessages(['precios_esperados' => 'Precios de referencia inválidos. Recarga la pantalla.']);
+        }
+        $precios = [];
+        foreach ($entrada as $productoId => $monto) {
+            if (! self::esEntero($productoId) || is_array($monto)) {
+                throw ValidationException::withMessages(['precios_esperados' => 'Precios de referencia inválidos. Recarga la pantalla.']);
+            }
+            $precios[(int) $productoId] = Dinero::aCentavos($monto, 'precio esperado');
+        }
+
+        return $precios;
+    }
+
+    /** Rechazo cuando el precio que vio el usuario ya no es el vigente. */
+    public static function precioCambiado(string $nombre, int $esperado, PrecioComercial $vigente): OperacionRechazada
+    {
+        return OperacionRechazada::conflicto(
+            "El precio de {$nombre} cambió: se mostró ".Dinero::formato($esperado).' y ahora es '.$vigente->descripcion()
+            .'. No se registró el cambio: revisa los nuevos importes y confirma de nuevo.'
+        )->conCodigo('precio_cambiado');
     }
 
     private static function cantidad(ProductoXFactura $item): string
@@ -360,7 +458,7 @@ final class PedidoPos
 
     /**
      * Huella del contenido registrado del pedido: ítems (id, producto, cantidad,
-     * precio guardado) y bebidas de cada petaco. Cambia si se agrega, retira o
+     * precio guardado, promoción) y bebidas de cada petaco. Cambia si se agrega, retira o
      * modifica cualquier línea, aunque el total quede igual (p. ej. cambiar las
      * bebidas de un petaco o un producto por otro del mismo precio). El cobro la
      * compara con la que el cajero estaba viendo.
@@ -368,7 +466,7 @@ final class PedidoPos
     public static function huella(Factura $factura): string
     {
         $items = ProductoXFactura::where('factura_id', $factura->id)->orderBy('id')
-            ->get(['id', 'producto_id', 'cantidad', 'precio_unitario']);
+            ->get(['id', 'producto_id', 'cantidad', 'precio_unitario', 'promocion_id']);
         $componentes = PetacoProducto::whereIn('productosxfactura_id', $items->pluck('id'))
             ->orderBy('productosxfactura_id')->orderBy('id')
             ->get(['productosxfactura_id', 'producto_id', 'cantidad'])
@@ -379,6 +477,7 @@ final class PedidoPos
             $item->producto_id !== null ? (int) $item->producto_id : null,
             (string) Dinero::desdeBaseDeDatos($item->getRawOriginal('cantidad')),
             (string) Dinero::desdeBaseDeDatos($item->getRawOriginal('precio_unitario')),
+            $item->getRawOriginal('promocion_id') !== null ? (int) $item->getRawOriginal('promocion_id') : null,
             ($componentes[$item->id] ?? collect())->map(fn ($c) => [(int) $c->producto_id, (int) $c->cantidad])->values()->all(),
         ])->all();
 

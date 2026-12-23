@@ -179,9 +179,12 @@ class UnidadesNuevasPedidoTest extends TestCase
         $this->assertSame(2, (int) $cerveza->fresh()->cantidad);
         $this->assertSame('entregado', $this->estado($cerveza));
         $nueva = $items->last();
-        $this->assertSame([3, 'pendiente', '8000.00'], [(int) $nueva->cantidad, $this->estado($nueva), $nueva->precio_unitario], 'precio registrado de la línea editada');
+        // Etapa 05.3.1: las unidades nuevas usan el precio comercial VIGENTE (9.500), no el
+        // registrado en la línea editada (8.000); las unidades ya registradas no cambian.
+        $this->assertSame([3, 'pendiente', '9500.00'], [(int) $nueva->cantidad, $this->estado($nueva), $nueva->precio_unitario], 'precio vigente para las unidades nuevas');
+        $this->assertSame('8000.00', $cerveza->fresh()->precio_unitario);
         $this->assertSame(95, $this->stock($this->botellas));
-        $this->assertSame('45000.00', $factura->fresh()->monto_total);
+        $this->assertSame('49500.00', $factura->fresh()->monto_total);
 
         // Ítem pendiente: el aumento se aplica sobre el mismo ítem
         $this->withHeader('X-Requested-With', 'XMLHttpRequest')

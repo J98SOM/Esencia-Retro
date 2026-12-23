@@ -245,6 +245,9 @@
         @php
             $allProducts = \App\Models\Producto::activos()->orderBy('nombre')->get();
             $beverageProducts = $allProducts->filter(fn($p) => !$p->esPetaco());
+            // Precio comercial de hoy (promociones) para todo el menú en una sola resolución.
+            // Es informativo: el servidor vuelve a calcularlo al registrar cada unidad.
+            $preciosMenu = auth()->check() ? \App\Support\Descuentos\PreciosPromocionales::resolver($allProducts) : [];
         @endphp
         <!-- Añadir Producto a la orden Modal (global) -->
         <div id="modal-add-product-order" class="modal-content hidden bg-surface-container-low border border-white/10 p-6 md:p-8 rounded-2xl w-full max-w-5xl shadow-2xl transform scale-95 transition-transform duration-300 sm:mx-3 sm:my-4 sm:rounded-xl sm:h-[calc(100vh-4rem)] sm:overflow-hidden">
@@ -275,7 +278,7 @@
                                                 <p class="font-bold text-white text-base md:text-lg whitespace-nowrap overflow-visible">{{ $p->nombre }}</p>
                                                 <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/30">📦 Petaco</span>
                                             </div>
-                                            <p class="text-sm md:text-base text-primary font-bold mt-1">${{ number_format($p->precio, 2) }}</p>
+                                            @include('pedido.partials.precio-menu', ['precioMenu' => $preciosMenu[$p->id] ?? null, 'productoMenu' => $p])
                                         </div>
                                     </div>
                                 </div>
@@ -284,7 +287,7 @@
                                         <label class="text-[11px] text-slate-500 font-bold">CANT:</label>
                                         <input type="number" name="products[{{ $p->id }}]" id="petaco-qty-{{ $p->id }}" min="0" value="0" class="w-16 rounded bg-surface-container-highest border border-white/10 text-white text-xs p-1.5 text-center focus:outline-none focus:border-primary font-bold">
                                     </div>
-                                    <button type="button" onclick="openPetacoConfigModal({{ $p->id }}, '{{ addslashes($p->nombre) }}', '{{ number_format($p->precio, 0, ',', '.') }}')" class="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 hover:bg-amber-500 hover:text-black font-bold text-xs flex items-center gap-1.5 transition-all shadow-sm">
+                                    <button type="button" onclick="openPetacoConfigModal({{ $p->id }}, '{{ addslashes($p->nombre) }}', '{{ isset($preciosMenu[$p->id]) ? ltrim(\App\Support\Dinero::formato($preciosMenu[$p->id]->finalCentavos()), '$') : number_format($p->precio, 0, ',', '.') }}')" class="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 hover:bg-amber-500 hover:text-black font-bold text-xs flex items-center gap-1.5 transition-all shadow-sm">
                                         <span class="material-symbols-outlined text-sm">local_bar</span>
                                         <span>Bebidas</span>
                                         <span id="petaco-badge-count-{{ $p->id }}" class="hidden bg-amber-400 text-black px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none">0</span>
@@ -301,7 +304,7 @@
                                 <div class="flex-1 min-w-0 flex flex-col justify-between relative">
                                     <div>
                                         <p class="font-bold text-white text-base md:text-lg whitespace-nowrap overflow-visible">{{ $p->nombre }}</p>
-                                        <p class="text-sm md:text-base text-primary font-bold mt-1">${{ number_format($p->precio, 2) }}</p>
+                                        @include('pedido.partials.precio-menu', ['precioMenu' => $preciosMenu[$p->id] ?? null, 'productoMenu' => $p])
                                     </div>
                                     <div class="mt-4 flex items-center gap-3">
                                         <label class="text-xs text-slate-500 font-bold">CANTIDAD:</label>

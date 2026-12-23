@@ -68,11 +68,15 @@
                         // Petaco en preparación o entregado: bebidas fijas, sin disminuir ni eliminar
                         // (el servidor lo exige también; ver EdicionPetaco). Solo se agregan petacos.
                         $petacoFijo = $esPetacoLinea && $estadoPrep !== 'pendiente';
+                        // Precio registrado de la línea y el que recibirían unidades adicionales hoy
+                        $comercialLinea = \App\Support\Descuentos\PrecioComercial::desdeLinea($item);
+                        $comercialNuevas = $preciosNuevas[$item->id] ?? $comercialLinea;
                     @endphp
                     <div class="bg-surface-container-highest/50 p-4 rounded-xl flex flex-col sm:flex-row gap-4 justify-between sm:items-center border border-white/5 hover:border-white/10 transition-colors">
                         <div class="flex items-center gap-4">
                             <form action="{{ route('admin.pedido.update_item', ['mesaId' => $mesaId, 'itemId' => $item->id]) }}" method="POST" class="inline-flex items-center">
                                 @csrf
+                                <input type="hidden" name="precio_esperado" value="{{ \App\Support\Dinero::aDecimal($comercialNuevas->finalCentavos()) }}">
                                 <input type="number" name="cantidad" value="{{ intval($item->cantidad) }}" min="{{ $petacoFijo ? intval($item->cantidad) : 0 }}" @if($petacoFijo) data-petaco-fijo="1" title="Petaco {{ $estadoPrep }}: solo se pueden agregar petacos (línea nueva pendiente)" @endif onchange="this.form.requestSubmit ? this.form.requestSubmit() : this.form.submit()" class="w-16 h-12 rounded-lg bg-surface-container-low border border-white/10 text-white text-lg font-bold text-center focus:outline-none focus:border-primary transition-colors">
                                 <span class="text-white font-bold ml-2 mr-1 text-lg">x</span>
                             </form>
@@ -100,7 +104,20 @@
                                         @endforeach
                                     </div>
                                 @endif
-                                <p class="text-slate-500 text-xs mt-1">Precio unitario: ${{ number_format($item->precio_unitario, 0, ',', '.') }}</p>
+                                @if($comercialLinea->tienePromocion())
+                                    <p class="text-xs mt-1 flex items-center gap-1.5 flex-wrap" data-linea-promocion="{{ $item->id }}">
+                                        <span class="text-slate-500">Precio unitario:</span>
+                                        <span class="text-slate-500 line-through">{{ \App\Support\Dinero::formato($comercialLinea->originalCentavos) }}</span>
+                                        <span class="px-1.5 py-0.5 rounded bg-primary/20 text-primary text-[10px] font-black">−{{ \App\Support\Descuentos\PreciosPromocionales::porcentajeCorto($comercialLinea->porcentajeCentesimas) }}%</span>
+                                        <span class="text-primary font-bold">{{ \App\Support\Dinero::formato($comercialLinea->finalCentavos()) }}</span>
+                                        <span class="text-primary/70">{{ $comercialLinea->promocionNombre }}</span>
+                                    </p>
+                                @else
+                                    <p class="text-slate-500 text-xs mt-1">Precio unitario: ${{ number_format($item->precio_unitario, 0, ',', '.') }}</p>
+                                @endif
+                                @if(! $comercialLinea->coincideCon($comercialNuevas))
+                                    <p class="text-[11px] text-amber-300 mt-0.5" data-precio-nuevas="{{ $item->id }}">Unidades adicionales hoy: {{ $comercialNuevas->descripcion() }} (línea aparte; las registradas no cambian)</p>
+                                @endif
                             </div>
                         </div>
                         <div class="flex items-center justify-between sm:justify-end gap-3 w-full sm:w-auto border-t border-white/5 pt-3 sm:pt-0 sm:border-0">
@@ -155,6 +172,7 @@
                     Resumen
                 </h4>
                 <div class="space-y-4 text-sm mb-6">
+                    @include('pedido.partials.resumen-descuentos', ['resumenDescuentos' => $resumenDescuentos ?? null])
                     <div class="flex justify-between text-on-surface-variant">
                         <span>Subtotal</span>
                         <span class="font-bold text-white">${{ number_format($total, 0, ',', '.') }}</span>
@@ -402,6 +420,8 @@
                 .then(data => {
                     if (!data.success) {
                         alert(data.message || 'No se pudo agregar al pedido.');
+                        // Precio o promoción cambiaron: se recarga para mostrar los importes vigentes
+                        if (data.codigo === 'precio_cambiado') window.location.reload();
                         return;
                     }
                     if (data.success) {
@@ -498,6 +518,8 @@
                     .then(data => {
                         if (!data.success) {
                             alert(data.message || 'No se pudo actualizar el pedido.');
+                            // El precio de las unidades adicionales cambió: se recarga para mostrar el vigente
+                            if (data.codigo === 'precio_cambiado') window.location.reload();
                             return;
                         }
                         if (data.success) {

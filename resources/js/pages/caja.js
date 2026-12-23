@@ -244,7 +244,7 @@ function iniciarCaja(cfg) {
             derecha.className = 'text-xs text-right whitespace-nowrap';
             const precio = document.createElement('span');
             precio.className = 'block text-primary font-bold';
-            precio.textContent = pesos(centavosDesdeDecimal(p.precio));
+            precio.append(...nodosPrecio(p));
             const disp = document.createElement('span');
             disp.className = 'block ' + (p.disponible === 0 ? 'text-error' : 'text-slate-400');
             disp.textContent = textoDisponible(p);
@@ -410,7 +410,7 @@ function iniciarCaja(cfg) {
             const precio = p ? centavosDesdeDecimal(p.precio) : 0;
             const tdPrecio = document.createElement('td');
             tdPrecio.className = 'text-right whitespace-nowrap';
-            tdPrecio.textContent = pesos(precio);
+            if (p) tdPrecio.append(...nodosPrecio(p)); else tdPrecio.textContent = pesos(precio);
             const tdSub = document.createElement('td');
             tdSub.className = 'caja-sub text-right whitespace-nowrap';
             tdSub.textContent = pesos(precio * linea.cantidad);
@@ -477,6 +477,24 @@ function iniciarCaja(cfg) {
         return null;
     }
 
+    /**
+     * Precio vigente de un producto del catálogo: con promoción muestra el original
+     * tachado, el porcentaje y el precio final (informativo; lo fija el servidor).
+     */
+    function nodosPrecio(p) {
+        const final = document.createTextNode(pesos(centavosDesdeDecimal(p.precio)));
+        if (!p.porcentaje) return [final];
+        const original = document.createElement('s');
+        original.className = 'text-slate-500 font-normal mr-1';
+        original.textContent = pesos(centavosDesdeDecimal(p.precio_original));
+        const badge = document.createElement('span');
+        badge.className = 'px-1 rounded bg-primary/20 text-primary text-[10px] font-black mr-1';
+        badge.textContent = '−' + String(Number(p.porcentaje)).replace('.', ',') + '%';
+        badge.title = p.promocion || '';
+        badge.dataset.promocion = p.promocion || '';
+        return [original, badge, final];
+    }
+
     function construirOperacion() {
         const m = montos();
         const total = totalCentavos();
@@ -485,6 +503,8 @@ function iniciarCaja(cfg) {
                 producto_id: l.producto_id,
                 cantidad: l.cantidad,
                 componentes: l.componentes.map((c) => ({ producto_id: c.producto_id, cantidad: c.cantidad })),
+                // Precio unitario que vio el cajero: si cambió (promoción o catálogo), el servidor rechaza
+                ...(porId.get(Number(l.producto_id)) ? { precio_esperado: porId.get(Number(l.producto_id)).precio } : {}),
             })),
             monto_efectivo: decimalDesdeCentavos(m.efectivo),
             monto_tarjeta: decimalDesdeCentavos(m.tarjeta),

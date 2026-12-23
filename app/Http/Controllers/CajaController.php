@@ -15,6 +15,7 @@ use App\Support\Caja\MetodosPago;
 use App\Support\Caja\TurnoCaja;
 use App\Support\Catalogo\ValidacionProducto;
 use App\Support\Consecutivos;
+use App\Support\Descuentos\PreciosPromocionales;
 use App\Support\Dinero;
 use App\Support\EstadoFactura;
 use App\Support\Idempotencia;
@@ -193,6 +194,8 @@ class CajaController extends Controller
     private function catalogoVendible(): array
     {
         $productos = Producto::activos()->orderBy('nombre')->get(['id', 'nombre', 'precio', 'categoria']);
+        // Precio comercial de hoy para todo el catálogo en una sola resolución (sin N+1)
+        $precios = PreciosPromocionales::resolver($productos);
 
         $disponibles = [];
         $insumos = Inventario::whereIn('producto_id', $productos->pluck('id'))
@@ -208,10 +211,15 @@ class CajaController extends Controller
             ->map(fn (Producto $p) => [
                 'id' => $p->id,
                 'nombre' => $p->nombre,
-                'precio' => Dinero::aDecimal(Dinero::desdeBaseDeDatos($p->getRawOriginal('precio'))),
+                // precio = precio final vigente (con promoción); el servidor lo recalcula al vender
+                'precio' => Dinero::aDecimal($precios[$p->id]->finalCentavos()),
                 'es_petaco' => $p->esPetaco(),
                 'disponible' => $disponibles[$p->id] ?? null,
-            ])->values()->all();
+            ] + ($precios[$p->id]->tienePromocion() ? [
+                'precio_original' => Dinero::aDecimal($precios[$p->id]->originalCentavos),
+                'porcentaje' => $precios[$p->id]->porcentajeTexto(),
+                'promocion' => $precios[$p->id]->promocionNombre,
+            ] : []))->values()->all();
     }
 
     /** Pedidos de mesa pendientes que el usuario puede cobrar (se cobran con su factura explícita). */
@@ -352,9 +360,12 @@ class CajaController extends Controller
         }
 
         $lineas = $factura ? [] : $this->lineasDeVenta($invoice['items'] ?? null);
+        // Precio unitario que el cajero vio por producto (opcional): si el precio o la
+        // promoción cambiaron desde que preparó la venta, se rechaza (precio_cambiado).
+        $preciosEsperados = $factura ? [] : $this->preciosEsperados($invoice['items'] ?? null);
 
         // 3. Operación atómica e idempotente
-        $resultado = Idempotencia::ejecutar('venta_caja', $clave, $huella, function () use ($factura, $mesa, $lineas, $pagos, $cliente, $totalEnviado, $usuario, $turnoEsperado, $huellaPedido) {
+        $resultado = Idempotencia::ejecutar('venta_caja', $clave, $huella, function () use ($factura, $mesa, $lineas, $pagos, $cliente, $totalEnviado, $usuario, $turnoEsperado, $huellaPedido, $preciosEsperados) {
             $turno = TurnoCaja::paraOperar();
             if ($turnoEsperado !== null && (int) $turno->id !== $turnoEsperado) {
                 throw OperacionRechazada::conflicto(
@@ -382,7 +393,7 @@ class CajaController extends Controller
                     );
                 }
                 $objetivo = PedidoPos::abrir($mesaBloqueada, $usuario, $cliente + ['persona' => 'Caja']);
-                PedidoPos::agregar($objetivo, $mesaBloqueada, $lineas);
+                PedidoPos::agregar($objetivo, $mesaBloqueada, $lineas, $preciosEsperados);
             }
 
             $totalServidor = PedidoPos::totalCentavos($objetivo, $mesaBloqueada);
@@ -630,7 +641,20 @@ class CajaController extends Controller
             $escalar($item['cantidad'] ?? ($item['cant'] ?? null)),
             array_values(array_map(fn ($c) => is_array($c) ? [$escalar($c['producto_id'] ?? null), $escalar($c['cantidad'] ?? null)] : null,
                 is_array($item['componentes'] ?? null) ? $item['componentes'] : [])),
-        ] : null, $items));
+        ] + (isset($item['precio_esperado']) ? [3 => $escalar($item['precio_esperado'])] : []) : null, $items));
+    }
+
+    /** Precios unitarios mostrados al cajero [producto_id => centavos] (solo para detectar cambios). */
+    private function preciosEsperados(mixed $items): array
+    {
+        $precios = [];
+        foreach (is_array($items) ? $items : [] as $item) {
+            if (is_array($item) && isset($item['precio_esperado']) && $item['precio_esperado'] !== '' && isset($item['producto_id'])) {
+                $precios[(string) $item['producto_id']] = $item['precio_esperado'];
+            }
+        }
+
+        return PedidoPos::preciosEsperados($precios);
     }
 
     /** Ítems de una venta directa: producto existente y cantidad entera; el precio lo pone el servidor. */

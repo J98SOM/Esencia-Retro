@@ -364,6 +364,8 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $factura?->load(['productos' => fn ($q) => $q->orderBy('id'), 'productos.producto', 'productos.estatusTracking', 'productos.petacoItems.producto']);
         $items = $factura ? $factura->productos : [];
         $total = $factura ? PedidoPos::totalCentavos($factura, $mesa) / 100 : 0;
+        // Precio que recibirían HOY unidades adicionales de cada línea (se informa antes de confirmar)
+        $preciosNuevas = $factura ? PedidoPos::preciosParaUnidadesNuevas($items, $mesa) : [];
 
         return [
             'mesa' => $mesa,
@@ -371,6 +373,8 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'factura' => $factura,
             'items' => $items,
             'total' => $total,
+            'preciosNuevas' => $preciosNuevas,
+            'resumenDescuentos' => $factura && ! $mesa->es_admin ? \App\Support\Descuentos\PreciosPromocionales::resumen($items) : null,
             // Clave de idempotencia de la próxima adición (se renueva en cada render)
             'claveAgregar' => (string) Str::uuid(),
         ];
@@ -411,13 +415,16 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         }
         $componentes = $request->input('petaco_components', []);
         $lineas = PedidoPos::validarLineas($cantidades, is_array($componentes) ? $componentes : []);
+        // Precios que mostró la pantalla (opcional): solo sirven para detectar que el
+        // precio o la promoción cambiaron; el precio registrado lo calcula el servidor.
+        $preciosEsperados = PedidoPos::preciosEsperados($request->input('precios_esperados'));
 
         $usuario = $request->user();
-        $agregar = function () use ($mesa, $lineas, $usuario) {
+        $agregar = function () use ($mesa, $lineas, $usuario, $preciosEsperados) {
             TurnoCaja::paraOperar(route('admin.mesas'));
             $mesaBloqueada = Mesa::whereKey($mesa->id)->lockForUpdate()->firstOrFail();
             $factura = PedidoPos::pendienteDeMesa($mesaBloqueada) ?? PedidoPos::abrir($mesaBloqueada, $usuario);
-            $agregados = PedidoPos::agregar($factura, $mesaBloqueada, $lineas);
+            $agregados = PedidoPos::agregar($factura, $mesaBloqueada, $lineas, $preciosEsperados);
 
             return ['factura_id' => $factura->id, 'agregados' => $agregados];
         };
@@ -521,7 +528,10 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             throw \Illuminate\Validation\ValidationException::withMessages(['cantidad' => 'La cantidad máxima por producto es '.PedidoPos::MAX_CANTIDAD.'.']);
         }
 
-        return $modificarPedido($request, $mesaId, $itemId, function (ProductoXFactura $item, Factura $factura, Mesa $mesa) use ($cantidad, $nombreItem) {
+        // Precio informado para las unidades nuevas (opcional, solo para detectar cambios)
+        $precioEsperado = $request->filled('precio_esperado') ? \App\Support\Dinero::aCentavos($request->input('precio_esperado'), 'precio esperado') : null;
+
+        return $modificarPedido($request, $mesaId, $itemId, function (ProductoXFactura $item, Factura $factura, Mesa $mesa) use ($cantidad, $nombreItem, $precioEsperado) {
             $nombre = $nombreItem($item);
             if ($cantidad < (int) round((float) $item->getRawOriginal('cantidad'))) {
                 // Un petaco en preparación o entregado no se disminuye ni se elimina
@@ -537,11 +547,15 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             if ($cantidad > $actual) {
                 // Aumento: si la línea ya está en preparación o entregada, las unidades
                 // nuevas forman un ítem PENDIENTE aparte (no se marcan como preparadas)
-                $destino = PedidoPos::aumentar($item, $factura, $mesa, $cantidad - $actual);
+                $estabaPendiente = PedidoPos::estadoPreparacion($item) === \App\Support\Cocina\PedidosCocina::PENDIENTE;
+                $destino = PedidoPos::aumentar($item, $factura, $mesa, $cantidad - $actual, $precioEsperado);
                 if ((int) $destino->id !== (int) $item->id) {
                     $nuevas = $cantidad - $actual;
 
-                    return ['mensaje' => "Se agregaron {$nuevas} unidades nuevas pendientes; las ya preparadas o entregadas no cambian.",
+                    return ['mensaje' => $estabaPendiente
+                        ? "Se agregaron {$nuevas} unidades nuevas en una línea pendiente aparte, a "
+                            .\App\Support\Descuentos\PrecioComercial::desdeLinea($destino)->descripcion().' c/u (precio vigente); las unidades ya registradas conservan su precio.'
+                        : "Se agregaron {$nuevas} unidades nuevas pendientes; las ya preparadas o entregadas no cambian.",
                         'evento' => "Se agregaron {$nuevas}x {$nombre} en :mesa"];
                 }
 
