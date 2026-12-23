@@ -26,6 +26,13 @@
         }
         return 'Productos: '.$p->alcances->map(fn ($a) => ($a->producto->nombre ?? '#'.$a->producto_id).($a->producto?->estaArchivado() ? ' (archivado)' : ''))->implode(', ');
     };
+    // Controles con el dorado de la aplicación (en lugar del azul predeterminado del navegador)
+    $claseMarca = 'h-4 w-4 shrink-0 border-white/20 bg-surface-container-highest text-primary focus:ring-2 focus:ring-primary focus:ring-offset-0 cursor-pointer';
+    $claseCasilla = $claseMarca.' rounded';
+    $claseOpcion = $claseMarca.' rounded-full';
+    $claseCampo = 'bg-surface-container-highest border border-white/10 rounded-xl text-white placeholder:text-slate-500 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary [color-scheme:dark]';
+    $claseChip = 'flex items-center gap-1.5 rounded-lg bg-surface-container-highest border border-transparent cursor-pointer transition-colors hover:border-white/10 has-[:checked]:border-primary/40 has-[:checked]:bg-primary/10 has-[:checked]:text-primary';
+    $claseBotonSecundario = 'rounded-xl border border-white/10 font-bold hover:bg-white/5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary';
     $datosEdicion = fn (Promocion $p) => [
         'id' => $p->id,
         'version' => $p->version,
@@ -42,7 +49,15 @@
     ];
 @endphp
 
+@push('styles')
+    <style>
+        /* Respaldo para navegadores que no aplican las clases de los controles: dorado de la marca */
+        #modal-promocion, #descuentos-pagina { accent-color: #eabc4e; }
+    </style>
+@endpush
+
 @section('content')
+    <div id="descuentos-pagina">
     <header class="px-6 md:px-10 py-6 md:py-8 flex flex-col md:flex-row justify-between items-start md:items-end gap-6 md:gap-0">
         <div>
             <nav class="flex items-center space-x-2 text-xs text-on-surface-variant mb-2">
@@ -55,7 +70,7 @@
                 <span class="text-primary font-semibold" id="descuentos-ahora">{{ $ahora->format('d/m/Y H:i') }} (America/Bogota)</span>.</p>
         </div>
         <button type="button" id="btn-nueva-promocion"
-            class="primary-gradient w-full md:w-auto px-6 py-3 md:px-8 md:py-4 rounded-xl text-on-primary font-bold shadow-lg shadow-primary/20 flex items-center justify-center space-x-2 transform transition-transform hover:scale-105 active:scale-95">
+            class="primary-gradient w-full md:w-auto px-6 py-3 md:px-8 md:py-4 rounded-xl text-on-primary font-bold shadow-lg shadow-primary/20 flex items-center justify-center space-x-2 transform transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-black">
             <span class="material-symbols-outlined">add</span>
             <span>Nueva promoción</span>
         </button>
@@ -94,9 +109,9 @@
             <form method="GET" action="{{ route('admin.descuentos') }}" class="flex flex-wrap items-end gap-3 mb-4">
                 <div>
                     <label for="dia-consulta" class="block text-xs text-slate-400 font-bold uppercase tracking-widest mb-1">Consultar día</label>
-                    <input type="date" id="dia-consulta" name="dia" value="{{ $dia->toDateString() }}" class="bg-surface-container-highest border border-white/10 rounded-xl px-4 py-2 text-sm text-white">
+                    <input type="date" id="dia-consulta" name="dia" value="{{ $dia->toDateString() }}" class="{{ $claseCampo }} px-4 py-2 text-sm">
                 </div>
-                <button type="submit" class="px-4 py-2 rounded-xl border border-white/10 text-sm font-bold hover:bg-white/5">Ver</button>
+                <button type="submit" class="{{ $claseBotonSecundario }} px-4 py-2 text-sm">Ver</button>
                 <span class="text-sm text-slate-400">{{ Promocion::DIAS_SEMANA[$dia->dayOfWeekIso] }} {{ $dia->format('d/m/Y') }}:
                     <span id="dia-consulta-resumen">{{ count($delDia) }} promoción(es), {{ count($preciosDelDia) }} producto(s) con descuento</span></span>
             </form>
@@ -158,18 +173,18 @@
                     <p class="text-sm text-slate-300"><span class="material-symbols-outlined text-sm align-middle">event</span> {{ $cuando($p) }}</p>
                     <p class="text-sm text-slate-300"><span class="material-symbols-outlined text-sm align-middle">category</span> {{ $aQue($p) }}</p>
                     <div class="flex flex-wrap gap-2 pt-2 border-t border-white/5">
-                        <button type="button" class="btn-editar-promocion px-3 py-1.5 rounded-lg border border-white/10 text-xs font-bold hover:bg-white/5"
+                        <button type="button" class="btn-editar-promocion {{ $claseBotonSecundario }} px-3 py-1.5 text-xs"
                             data-promocion-json="{{ json_encode($datosEdicion($p)) }}">Editar</button>
                         <form method="POST" action="{{ route('admin.descuentos.estado', $p->id) }}">
                             @csrf
                             <input type="hidden" name="version" value="{{ $p->version }}">
                             <input type="hidden" name="activa" value="{{ $p->activa ? 0 : 1 }}">
-                            <button type="submit" class="px-3 py-1.5 rounded-lg border border-white/10 text-xs font-bold hover:bg-white/5">{{ $p->activa ? 'Desactivar' : 'Activar' }}</button>
+                            <button type="submit" class="{{ $claseBotonSecundario }} px-3 py-1.5 text-xs">{{ $p->activa ? 'Desactivar' : 'Activar' }}</button>
                         </form>
                         <form method="POST" action="{{ route('admin.descuentos.archivar', $p->id) }}" onsubmit="return confirm('¿Archivar la promoción {{ addslashes($p->nombre) }}? Dejará de aplicarse; las ventas registradas conservan su descuento.')">
                             @csrf
                             <input type="hidden" name="version" value="{{ $p->version }}">
-                            <button type="submit" class="px-3 py-1.5 rounded-lg border border-error/30 text-error text-xs font-bold hover:bg-error/10">Archivar</button>
+                            <button type="submit" class="px-3 py-1.5 rounded-xl border border-error/30 text-error text-xs font-bold hover:bg-error/10 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-error">Archivar</button>
                         </form>
                     </div>
                 </article>
@@ -196,13 +211,14 @@
         'urlVistaPrevia' => route('admin.descuentos.vista_previa'),
     ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) !!}</script>
     @vite('resources/js/pages/descuentos.js')
+</div>
 @endsection
 
 @push('modals')
     <div id="modal-promocion" class="modal-content hidden bg-surface-container-low border border-white/10 p-6 md:p-8 rounded-2xl w-full max-w-3xl shadow-2xl transform scale-95 transition-transform duration-300 max-h-[90vh] overflow-y-auto">
         <div class="flex justify-between items-center mb-6">
             <h3 class="text-2xl font-black text-white" id="modal-promocion-titulo">Nueva promoción</h3>
-            <button type="button" onclick="closeModals()" class="text-outline hover:text-white"><span class="material-symbols-outlined">close</span></button>
+            <button type="button" onclick="closeModals()" class="text-outline hover:text-white rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary" aria-label="Cerrar"><span class="material-symbols-outlined">close</span></button>
         </div>
         <form id="form-promocion" method="POST" action="{{ route('admin.descuentos.store') }}" class="space-y-5">
             @csrf
@@ -211,30 +227,30 @@
             <div class="grid md:grid-cols-3 gap-4">
                 <div class="md:col-span-2">
                     <label for="promo-nombre" class="block text-xs text-slate-400 font-bold uppercase tracking-widest mb-1">Nombre</label>
-                    <input type="text" id="promo-nombre" name="nombre" maxlength="120" required class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-2 text-white">
+                    <input type="text" id="promo-nombre" name="nombre" maxlength="120" required class="w-full {{ $claseCampo }} px-4 py-2">
                 </div>
                 <div>
                     <label for="promo-porcentaje" class="block text-xs text-slate-400 font-bold uppercase tracking-widest mb-1">Porcentaje (%)</label>
-                    <input type="text" inputmode="decimal" id="promo-porcentaje" name="porcentaje" required placeholder="5 o 12.5" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-2 text-white">
+                    <input type="text" inputmode="decimal" id="promo-porcentaje" name="porcentaje" required placeholder="5 o 12.5" class="w-full {{ $claseCampo }} px-4 py-2">
                 </div>
             </div>
 
             <fieldset>
                 <legend class="text-xs text-slate-400 font-bold uppercase tracking-widest mb-2">¿Cuándo aplica?</legend>
                 <div class="flex flex-wrap gap-4 mb-3">
-                    <label class="flex items-center gap-2"><input type="radio" name="modalidad" value="semanal" checked> Semanal recurrente</label>
-                    <label class="flex items-center gap-2"><input type="radio" name="modalidad" value="fechas"> Fechas específicas</label>
-                    <label class="flex items-center gap-2"><input type="radio" name="modalidad" value="mensual"> Mensual recurrente</label>
+                    <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="modalidad" value="semanal" checked class="{{ $claseOpcion }}"> Semanal recurrente</label>
+                    <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="modalidad" value="fechas" class="{{ $claseOpcion }}"> Fechas específicas</label>
+                    <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="modalidad" value="mensual" class="{{ $claseOpcion }}"> Mensual recurrente</label>
                 </div>
                 <div data-panel-modalidad="semanal" class="flex flex-wrap gap-3">
                     @foreach(Promocion::DIAS_SEMANA as $num => $nombreDia)
-                        <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-highest text-sm"><input type="checkbox" name="dias_semana[]" value="{{ $num }}"> {{ $nombreDia }}</label>
+                        <label class="{{ $claseChip }} px-3 py-1.5 text-sm"><input type="checkbox" name="dias_semana[]" value="{{ $num }}" class="{{ $claseCasilla }}"> {{ $nombreDia }}</label>
                     @endforeach
                 </div>
                 <div data-panel-modalidad="fechas" class="hidden">
                     <div class="flex flex-wrap items-center gap-2">
-                        <input type="date" id="promo-fecha-nueva" class="bg-surface-container-highest border border-white/10 rounded-xl px-3 py-2 text-sm text-white">
-                        <button type="button" id="promo-fecha-agregar" class="px-3 py-2 rounded-xl border border-white/10 text-sm font-bold">Agregar fecha</button>
+                        <input type="date" id="promo-fecha-nueva" class="{{ $claseCampo }} px-3 py-2 text-sm">
+                        <button type="button" id="promo-fecha-agregar" class="{{ $claseBotonSecundario }} px-3 py-2 text-sm">Agregar fecha</button>
                     </div>
                     <div id="promo-fechas" class="flex flex-wrap gap-2 mt-3"></div>
                     <p class="text-xs text-slate-500 mt-2">Aplica solo en las fechas elegidas (día, mes y año); no se repite en años posteriores.</p>
@@ -242,7 +258,7 @@
                 <div data-panel-modalidad="mensual" class="hidden">
                     <div class="grid grid-cols-7 sm:grid-cols-11 gap-2">
                         @for($d = 1; $d <= 31; $d++)
-                            <label class="flex items-center gap-1 px-2 py-1 rounded bg-surface-container-highest text-xs"><input type="checkbox" name="dias_mes[]" value="{{ $d }}"> {{ $d }}</label>
+                            <label class="{{ $claseChip }} justify-center gap-1 px-2 py-1 text-xs"><input type="checkbox" name="dias_mes[]" value="{{ $d }}" class="{{ $claseCasilla }}"> {{ $d }}</label>
                         @endfor
                     </div>
                     <p class="text-xs text-slate-500 mt-2">Si un mes no tiene el día elegido (por ejemplo 31 de abril o 30 de febrero), ese mes no aplica.</p>
@@ -252,16 +268,16 @@
             <fieldset>
                 <legend class="text-xs text-slate-400 font-bold uppercase tracking-widest mb-2">¿A qué aplica?</legend>
                 <div class="flex flex-wrap gap-4 mb-3">
-                    <label class="flex items-center gap-2"><input type="radio" name="alcance" value="todos" checked> Todos los productos</label>
-                    <label class="flex items-center gap-2"><input type="radio" name="alcance" value="productos"> Productos específicos</label>
-                    <label class="flex items-center gap-2"><input type="radio" name="alcance" value="categorias"> Categorías completas</label>
+                    <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="alcance" value="todos" checked class="{{ $claseOpcion }}"> Todos los productos</label>
+                    <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="alcance" value="productos" class="{{ $claseOpcion }}"> Productos específicos</label>
+                    <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="alcance" value="categorias" class="{{ $claseOpcion }}"> Categorías completas</label>
                 </div>
                 <div data-panel-alcance="productos" class="hidden">
-                    <input type="text" id="promo-buscar-producto" placeholder="Buscar producto..." class="w-full mb-2 bg-surface-container-highest border border-white/10 rounded-xl px-4 py-2 text-sm text-white">
+                    <input type="text" id="promo-buscar-producto" placeholder="Buscar producto..." class="w-full mb-2 {{ $claseCampo }} px-4 py-2 text-sm">
                     <div class="max-h-48 overflow-y-auto grid sm:grid-cols-2 gap-1" id="promo-productos">
                         @foreach($productos as $producto)
                             <label class="flex items-center gap-2 text-sm px-2 py-1 rounded hover:bg-white/5" data-nombre="{{ mb_strtolower($producto->nombre) }}">
-                                <input type="checkbox" name="productos[]" value="{{ $producto->id }}">
+                                <input type="checkbox" name="productos[]" value="{{ $producto->id }}" class="{{ $claseCasilla }}">
                                 {{ $producto->nombre }} <span class="text-xs text-slate-500">{{ Dinero::formato(Dinero::desdeBaseDeDatos($producto->getRawOriginal('precio'))) }}</span>
                             </label>
                         @endforeach
@@ -269,24 +285,24 @@
                 </div>
                 <div data-panel-alcance="categorias" class="hidden flex flex-wrap gap-3">
                     @foreach($categorias as $categoria)
-                        <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-highest text-sm"><input type="checkbox" name="categorias[]" value="{{ $categoria }}"> {{ $categoria }}</label>
+                        <label class="{{ $claseChip }} px-3 py-1.5 text-sm"><input type="checkbox" name="categorias[]" value="{{ $categoria }}" class="{{ $claseCasilla }}"> {{ $categoria }}</label>
                     @endforeach
                     <p class="w-full text-xs text-slate-500">Los productos nuevos de estas categorías participan automáticamente.</p>
                 </div>
             </fieldset>
 
-            <label class="flex items-center gap-2">
+            <label class="flex items-center gap-2 cursor-pointer w-fit">
                 <input type="hidden" name="activa" value="0">
-                <input type="checkbox" name="activa" value="1" id="promo-activa" checked> Activa
+                <input type="checkbox" name="activa" value="1" id="promo-activa" checked class="{{ $claseCasilla }}"> Activa
             </label>
 
             <div id="promo-error" class="hidden p-3 rounded bg-error/20 text-error text-sm" role="alert"></div>
             <div id="promo-vista-previa" class="hidden rounded-xl border border-white/10 p-3 text-sm max-h-56 overflow-y-auto"></div>
 
             <div class="flex flex-wrap justify-end gap-3 border-t border-white/5 pt-4">
-                <button type="button" id="promo-btn-vista-previa" class="py-3 px-6 rounded-xl border border-white/10 font-bold">Vista previa de precios</button>
-                <button type="submit" class="py-3 px-6 rounded-xl bg-primary text-on-primary font-bold shadow-lg shadow-primary/20">Guardar</button>
-                <button type="button" onclick="closeModals()" class="py-3 px-6 rounded-xl border border-white/10">Cancelar</button>
+                <button type="button" id="promo-btn-vista-previa" class="{{ $claseBotonSecundario }} py-3 px-6">Vista previa de precios</button>
+                <button type="submit" class="py-3 px-6 rounded-xl bg-primary text-on-primary font-bold shadow-lg shadow-primary/20 hover:brightness-110 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-black">Guardar</button>
+                <button type="button" onclick="closeModals()" class="{{ $claseBotonSecundario }} py-3 px-6">Cancelar</button>
             </div>
         </form>
     </div>
