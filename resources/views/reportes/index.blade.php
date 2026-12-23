@@ -132,6 +132,49 @@
         </div>
     </section>
 
+    {{-- Descuentos comerciales (etapa 05.3.1): brutas - descuentos = netas (lo cobrado) --}}
+    <section class="bg-surface-container-low border border-white/5 rounded-xl p-6 mb-10" aria-labelledby="titulo-descuentos" id="reporte-descuentos">
+        <div class="flex items-center gap-3 mb-4">
+            <span class="material-symbols-outlined text-primary">sell</span>
+            <h3 id="titulo-descuentos" class="text-lg font-black text-white">Descuentos y promociones ({{ $etiquetaFiltro }})</h3>
+            <span class="text-[11px] text-slate-400">El descuento no es una devolución, un método de pago ni un movimiento de inventario.</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+            <div class="p-4 rounded-lg bg-surface-container-high border border-white/5" data-reporte="brutas">
+                <p class="text-[10px] font-bold uppercase tracking-widest text-on-surface-variant">Ventas brutas</p>
+                <p class="text-xl font-black text-white">{{ \App\Support\Dinero::formato($descuentos['brutas']) }}</p>
+            </div>
+            <div class="p-4 rounded-lg bg-surface-container-high border border-primary/20" data-reporte="descuentos">
+                <p class="text-[10px] font-bold uppercase tracking-widest text-primary">Total de descuentos</p>
+                <p class="text-xl font-black text-primary">−{{ \App\Support\Dinero::formato($descuentos['descuentos']) }}</p>
+            </div>
+            <div class="p-4 rounded-lg bg-surface-container-high border border-emerald-500/20" data-reporte="netas">
+                <p class="text-[10px] font-bold uppercase tracking-widest text-emerald-300">Ventas netas (cobradas)</p>
+                <p class="text-xl font-black text-white">{{ \App\Support\Dinero::formato($descuentos['netas']) }}</p>
+            </div>
+        </div>
+        @if($descuentos['promociones'])
+            <table class="w-full text-left text-sm">
+                <thead><tr class="border-b border-white/10 text-slate-400 text-xs uppercase tracking-widest">
+                    <th class="py-2">Promoción utilizada</th><th class="py-2 text-right">%</th><th class="py-2 text-right">Unidades</th><th class="py-2 text-right">Facturas</th><th class="py-2 text-right">Descuento</th>
+                </tr></thead>
+                <tbody>
+                @foreach($descuentos['promociones'] as $promo)
+                    <tr class="border-b border-white/5" data-promocion-usada="{{ $promo['promocion_id'] }}">
+                        <td class="py-2 text-white font-bold">{{ $promo['nombre'] }}</td>
+                        <td class="py-2 text-right">{{ \App\Support\Descuentos\PreciosPromocionales::porcentajeCorto(\App\Support\Descuentos\PreciosPromocionales::centesimasDesdeTexto($promo['porcentaje'])) }}%</td>
+                        <td class="py-2 text-right">{{ $promo['unidades'] }}</td>
+                        <td class="py-2 text-right">{{ $promo['facturas'] }}</td>
+                        <td class="py-2 text-right text-primary font-bold">−{{ \App\Support\Dinero::formato($promo['descuento']) }}</td>
+                    </tr>
+                @endforeach
+                </tbody>
+            </table>
+        @else
+            <p class="text-sm text-slate-500">No se aplicaron promociones en las ventas de este periodo.</p>
+        @endif
+    </section>
+
     {{-- Alquileres: separados de POS y del arqueo (etapa 05.1) --}}
     @if($alquileres['aplica'])
     <section class="bg-surface-container-low border border-white/5 rounded-xl p-6 mb-10" aria-labelledby="titulo-alquileres">

@@ -619,6 +619,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'factura' => $factura,
             'items' => $factura->productos,
             'subtotal' => $totalCentavos / 100,
+            'resumenDescuentos' => $mesa->es_admin ? null : \App\Support\Descuentos\PreciosPromocionales::resumen($factura->productos),
             'servicio' => 0,
             'total' => $totalCentavos / 100,
             // El formulario identifica explícitamente la factura y el total que el
@@ -883,6 +884,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'totalCategorySum' => $categories->sum('total'),
             'cajasCerradas' => $reporte->cierres(),
             'calidadDatos' => $reporte->calidadDatos(),
+            'descuentos' => $reporte->descuentos(),
         ]);
     })->middleware('permiso:reportes.ver')->name('reportes');
 
@@ -901,6 +903,9 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
 
         $ids = $facturas->pluck('id');
         $cantidades = ProductoXFactura::whereIn('factura_id', $ids)->groupBy('factura_id')->selectRaw('factura_id, SUM(cantidad) as total')->pluck('total', 'factura_id');
+        // Descuentos comerciales registrados por factura (etapa 05.3.1; las anteriores no tienen)
+        $descuentosPorFactura = ProductoXFactura::whereIn('factura_id', $ids)->whereNotNull('promocion_id')->groupBy('factura_id')
+            ->selectRaw('factura_id, SUM(cantidad * descuento_unitario) as total')->pluck('total', 'factura_id');
         $pagos = [];
         foreach (\App\Models\MetodoPago::whereIn('factura_id', $ids)->get(['factura_id', 'metodo', 'valor']) as $pago) {
             $metodo = \App\Support\Caja\MetodosPago::clasificar($pago->metodo);
@@ -924,10 +929,12 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
 
         // Las fechas estimadas (históricas sin fecha de cobro) se identifican como tales
         $columnas = ['ID Pedido', 'Nro. Orden', 'Creado', 'Cobrado', 'Fecha de referencia', 'Origen de la fecha', 'Turno de caja', 'Mesa', 'Estatus', 'Cant. Productos',
-            'Monto Total', 'Efectivo recibido', 'Cambio', 'Efectivo neto', 'Tarjeta', 'QR', 'Tomado por', 'Cobrado por', 'Observaciones'];
+            'Monto Total', 'Efectivo recibido', 'Cambio', 'Efectivo neto', 'Tarjeta', 'QR', 'Tomado por', 'Cobrado por', 'Observaciones',
+            // Etapa 05.3.1 (al final para no mover las columnas existentes)
+            'Subtotal antes de descuentos', 'Descuentos'];
         $inconsistencias = $reporte->inconsistencias();
 
-        $callback = function () use ($facturas, $columnas, $cantidades, $pagos, $R, $inconsistencias) {
+        $callback = function () use ($facturas, $columnas, $cantidades, $pagos, $R, $inconsistencias, $descuentosPorFactura) {
             $file = fopen('php://output', 'w');
             fprintf($file, chr(0xEF).chr(0xBB).chr(0xBF)); // BOM UTF-8 para Excel
             fputcsv($file, $columnas, ';');
@@ -957,6 +964,8 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
                     $f->tomado_por ?? $R::NO_DISPONIBLE,
                     $f->cobrado_por_nombre ?? $R::NO_DISPONIBLE,
                     $inconsistencias[$f->id] ?? '',
+                    $dec(\App\Support\Dinero::desdeBaseDeDatos($f->monto_total) + \App\Support\Dinero::desdeBaseDeDatos($descuentosPorFactura[$f->id] ?? '0')),
+                    $dec(\App\Support\Dinero::desdeBaseDeDatos($descuentosPorFactura[$f->id] ?? '0')),
                 ]), ';');
             }
 

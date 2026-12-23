@@ -16,6 +16,8 @@
     }
     $cambio = Dinero::desdeBaseDeDatos($factura->getRawOriginal('cambio'));
     $total = Dinero::desdeBaseDeDatos($factura->getRawOriginal('monto_total'));
+    // Descuentos registrados en cada línea al venderla (las ventas anteriores no tienen)
+    $resumenDescuentos = \App\Support\Descuentos\PreciosPromocionales::resumen($factura->productos);
 
     $logoPath = public_path('img/logo-bw.png');
     $logoBase64 = file_exists($logoPath) ? 'data:image/png;base64,'.base64_encode(file_get_contents($logoPath)) : '';
@@ -132,7 +134,13 @@
                     <td class="col-qty">{{ $cantidad }}</td>
                     <td class="col-desc">
                         {{ $nombre }}
-                        <div class="small">{{ $cantidad }} x {{ $pesos($precio) }}</div>
+                        @php $comercialRecibo = \App\Support\Descuentos\PrecioComercial::desdeLinea($pxf); @endphp
+                        @if($comercialRecibo->tienePromocion())
+                            <div class="small">{{ $cantidad }} x <s>{{ $pesos($comercialRecibo->originalCentavos) }}</s> {{ $pesos($precio) }}</div>
+                            <div class="small descuento">Desc. {{ \App\Support\Descuentos\PreciosPromocionales::porcentajeCorto($comercialRecibo->porcentajeCentesimas) }}% {{ $comercialRecibo->promocionNombre }}: -{{ $pesos(Dinero::subtotalLinea(Dinero::aDecimal($comercialRecibo->descuentoCentavos), $pxf->getRawOriginal('cantidad'))) }}</div>
+                        @else
+                            <div class="small">{{ $cantidad }} x {{ $pesos($precio) }}</div>
+                        @endif
                         @foreach($pxf->petacoItems as $componente)
                             <div class="small componente">+ {{ $componente->cantidad }} {{ $componente->producto->nombre ?? 'Bebida #'.$componente->producto_id }}</div>
                         @endforeach
@@ -144,6 +152,13 @@
     </table>
 
     <div class="divider"></div>
+
+    @if($resumenDescuentos['descuento'] > 0)
+        <table class="mb-2">
+            <tr><td class="text-left">Subtotal antes de descuentos</td><td class="text-right">{{ $pesos($resumenDescuentos['bruto']) }}</td></tr>
+            <tr><td class="text-left">Total ahorrado</td><td class="text-right">-{{ $pesos($resumenDescuentos['descuento']) }}</td></tr>
+        </table>
+    @endif
 
     <table class="mb-2 font-bold">
         <tr>

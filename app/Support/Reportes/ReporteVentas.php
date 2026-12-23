@@ -200,6 +200,58 @@ final class ReporteVentas
     }
 
     /**
+     * Descuentos comerciales de las ventas POS pagadas del filtro (etapa 05.3.1).
+     *
+     * - Ventas netas = lo vendido (la misma cifra de "ventas" del resumen y de los
+     *   cierres: suma de monto_total). Los pagos no cambian.
+     * - Total de descuentos = suma de descuento_unitario x cantidad registrados en
+     *   cada línea al venderla. Ventas brutas = netas + descuentos.
+     * - El descuento no es devolución, método de pago ni movimiento de inventario.
+     * - Las ventas anteriores a la etapa no tienen descuentos (no se inventan).
+     *
+     * @return array{brutas:int, descuentos:int, netas:int, lineas:int, promociones: array<int, array{promocion_id:int|null, nombre:string, porcentaje:string, unidades:string, lineas:int, facturas:int, descuento:int}>}
+     */
+    public function descuentos(): array
+    {
+        $netas = $this->resumen()['ventas'];
+        $filas = $this->facturas()
+            ->join('productosxfactura', 'productosxfactura.factura_id', '=', 'facturas.id')
+            ->whereNotNull('productosxfactura.promocion_id')
+            ->where('productosxfactura.descuento_unitario', '>', 0)
+            ->groupBy('productosxfactura.promocion_id', 'productosxfactura.promocion_nombre', 'productosxfactura.descuento_porcentaje')
+            ->orderByDesc(DB::raw('SUM(productosxfactura.cantidad * productosxfactura.descuento_unitario)'))
+            ->get([
+                'productosxfactura.promocion_id',
+                'productosxfactura.promocion_nombre',
+                'productosxfactura.descuento_porcentaje',
+                DB::raw('SUM(productosxfactura.cantidad) as unidades'),
+                DB::raw('COUNT(*) as lineas'),
+                DB::raw('COUNT(DISTINCT facturas.id) as facturas'),
+                DB::raw('SUM(productosxfactura.cantidad * productosxfactura.descuento_unitario) as descuento'),
+            ]);
+
+        $total = 0;
+        $lineas = 0;
+        $promociones = [];
+        foreach ($filas as $fila) {
+            $descuento = Dinero::desdeBaseDeDatos($fila->descuento);
+            $total += $descuento;
+            $lineas += (int) $fila->lineas;
+            $promociones[] = [
+                'promocion_id' => $fila->promocion_id !== null ? (int) $fila->promocion_id : null,
+                'nombre' => (string) $fila->promocion_nombre,
+                'porcentaje' => (string) $fila->descuento_porcentaje,
+                'unidades' => rtrim(rtrim((string) $fila->unidades, '0'), '.'),
+                'lineas' => (int) $fila->lineas,
+                'facturas' => (int) $fila->facturas,
+                'descuento' => $descuento,
+            ];
+        }
+
+        return ['brutas' => $netas + $total, 'descuentos' => $total, 'netas' => $netas, 'lineas' => $lineas, 'promociones' => $promociones];
+    }
+
+    /**
      * Alquileres (aparte de POS y del arqueo), en centavos (etapa 05.1):
      *  - registrados: facturas de alquiler registradas en el periodo (fecha de
      *    registro) y su valor total facturado, pagado o no.

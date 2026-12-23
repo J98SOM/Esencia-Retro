@@ -312,12 +312,29 @@
                                     {{ $prod->nombre ?? $item->descripcion }}
                                 </td>
                                 <td class="py-4 text-center text-slate-300 font-medium">{{ intval($item->cantidad) }}</td>
-                                <td class="py-4 text-right text-slate-300">${{ number_format($item->precio_unitario, 0, ',', '.') }}</td>
+                                @php $comercialCobro = \App\Support\Descuentos\PrecioComercial::desdeLinea($item); @endphp
+                                <td class="py-4 text-right text-slate-300" data-precio-linea="{{ $item->id }}">
+                                    @if($comercialCobro->tienePromocion())
+                                        <span class="block text-xs text-slate-500 line-through">{{ \App\Support\Dinero::formato($comercialCobro->originalCentavos) }}</span>
+                                        <span class="block text-[10px] text-primary font-black">−{{ \App\Support\Descuentos\PreciosPromocionales::porcentajeCorto($comercialCobro->porcentajeCentesimas) }}% {{ $comercialCobro->promocionNombre }}</span>
+                                    @endif
+                                    ${{ number_format($item->precio_unitario, 0, ',', '.') }}
+                                </td>
                                 <td class="py-4 text-right font-bold text-white">${{ number_format($precioTotal, 0, ',', '.') }}</td>
                             </tr>
                         @endforeach
                     </tbody>
                     <tfoot>
+                        @if(($resumenDescuentos['descuento'] ?? 0) > 0)
+                            <tr class="text-sm" data-resumen="bruto">
+                                <td colspan="3" class="py-2 text-right text-slate-400 font-medium">Subtotal antes de descuentos</td>
+                                <td class="py-2 text-right text-slate-300">{{ \App\Support\Dinero::formato($resumenDescuentos['bruto']) }}</td>
+                            </tr>
+                            <tr class="text-sm" data-resumen="descuento">
+                                <td colspan="3" class="py-2 text-right text-primary font-medium">Total ahorrado</td>
+                                <td class="py-2 text-right text-primary font-bold">−{{ \App\Support\Dinero::formato($resumenDescuentos['descuento']) }}</td>
+                            </tr>
+                        @endif
                         <tr class="text-sm">
                             <td colspan="3" class="py-4 text-right text-slate-400 font-medium">Subtotal</td>
                             <td class="py-4 text-right font-bold text-white">${{ number_format($subtotal, 0, ',', '.') }}</td>
