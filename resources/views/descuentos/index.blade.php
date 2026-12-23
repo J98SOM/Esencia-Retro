@@ -219,7 +219,7 @@
 @endsection
 
 @push('modals')
-    <div id="modal-promocion" class="modal-content hidden bg-surface-container-low border border-white/10 p-6 md:p-8 rounded-2xl w-full max-w-3xl shadow-2xl transform scale-95 transition-transform duration-300 max-h-[90vh] overflow-y-auto">
+    <div id="modal-promocion" class="modal-content hidden bg-surface-container-low border border-white/10 p-5 md:p-8 rounded-2xl w-[calc(100%-1.5rem)] sm:w-full max-w-3xl shadow-2xl transform scale-95 transition-transform duration-300 max-h-[90vh] overflow-y-auto">
         <div class="flex justify-between items-center mb-6">
             <h3 class="text-2xl font-black text-white" id="modal-promocion-titulo">Nueva promoción</h3>
             <button type="button" onclick="closeModals()" class="text-outline hover:text-white rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary" aria-label="Cerrar"><span class="material-symbols-outlined">close</span></button>
@@ -326,7 +326,7 @@
             <div id="promo-error" class="hidden p-3 rounded bg-error/20 text-error text-sm" role="alert"></div>
             <div id="promo-vista-previa" class="hidden rounded-xl border border-white/10 p-3 text-sm max-h-56 overflow-y-auto"></div>
 
-            <div class="flex flex-wrap justify-end gap-3 border-t border-white/5 pt-4">
+            <div class="flex flex-col sm:flex-row sm:flex-wrap sm:justify-end gap-3 border-t border-white/5 pt-4">
                 <button type="button" id="promo-btn-vista-previa" class="{{ $claseBotonSecundario }} py-3 px-6">Vista previa de precios</button>
                 <button type="submit" class="py-3 px-6 rounded-xl bg-primary text-on-primary font-bold shadow-lg shadow-primary/20 hover:brightness-110 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-black">Guardar</button>
                 <button type="button" onclick="closeModals()" class="{{ $claseBotonSecundario }} py-3 px-6">Cancelar</button>
