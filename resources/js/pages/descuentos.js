@@ -5,6 +5,8 @@
  * guarda con control de versión y calcula la vista previa de precios. Nada de
  * lo que se calcula aquí fija precios de venta.
  */
+import EsenciaDialogo from '../dialogo.js';
+
 (function () {
     const nodoConfig = document.getElementById('descuentos-config');
     const form = document.getElementById('form-promocion');
@@ -431,26 +433,113 @@
         return datos;
     }
 
-    function mostrarError(texto) {
-        errorBox.textContent = texto;
+    // ------------------------------------------------------------------
+    // Envíos y avisos (componente de diálogos de Esencia Retro, sin alert/confirm)
+    // ------------------------------------------------------------------
+    const CLAVE_MENSAJE = 'descuentos.mensaje';
+
+    class FalloEnvio extends Error {
+        constructor(tipo, mensajes, estado, codigo) {
+            super(mensajes[0] || 'No se pudo completar la operación.');
+            this.tipo = tipo; // validacion | conflicto | red | sesion | permiso | servidor
+            this.mensajes = mensajes;
+            this.estado = estado;
+            this.codigo = codigo;
+        }
+    }
+
+    function mostrarErrorEnFormulario(mensajes) {
+        errorBox.replaceChildren();
+        if (mensajes.length > 1) {
+            const ul = document.createElement('ul');
+            ul.className = 'list-disc pl-5 space-y-1';
+            mensajes.forEach((m) => { const li = document.createElement('li'); li.textContent = m; ul.append(li); });
+            errorBox.append(ul);
+        } else {
+            errorBox.textContent = mensajes[0] || '';
+        }
         errorBox.classList.remove('hidden');
     }
 
     async function enviar(url, datos) {
-        const r = await fetch(url, {
-            method: 'POST',
-            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-            body: datos,
-            credentials: 'same-origin',
-        });
+        let r;
+        try {
+            r = await fetch(url, {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                body: datos,
+                credentials: 'same-origin',
+            });
+        } catch (e) {
+            throw new FalloEnvio('red', ['No se recibió respuesta del servidor. Revisa la conexión y vuelve a intentarlo; si el cambio alcanzó a guardarse, lo verás al recargar la página.'], 0, null);
+        }
         let cuerpo = {};
         try { cuerpo = await r.json(); } catch (e) { cuerpo = {}; }
-        if (!r.ok) {
-            const errores = cuerpo.errors ? Object.values(cuerpo.errors).flat() : [];
-            throw new Error(errores[0] || cuerpo.message || `Error ${r.status}`);
-        }
-        return cuerpo;
+        if (r.ok) return cuerpo;
+        const errores = cuerpo.errors ? Object.values(cuerpo.errors).flat().map(String) : [];
+        if (r.status === 422) throw new FalloEnvio('validacion', errores.length ? errores : [cuerpo.message || 'Revisa los datos de la promoción.'], 422, null);
+        if (r.status === 409) throw new FalloEnvio('conflicto', [cuerpo.message || 'La promoción cambió mientras la editabas.'], 409, cuerpo.codigo || null);
+        if (r.status === 419) throw new FalloEnvio('sesion', ['La sesión expiró. Recarga la página e inicia sesión de nuevo si es necesario.'], 419, null);
+        if (r.status === 403) throw new FalloEnvio('permiso', [cuerpo.message || 'No tienes permiso para administrar descuentos.'], 403, null);
+        throw new FalloEnvio('servidor', [cuerpo.message || `El servidor no pudo completar la operación (error ${r.status}).`], r.status, null);
     }
+
+    /** Muestra el fallo con el diálogo; en conflictos ofrece recargar la versión vigente. */
+    async function mostrarFallo(e, { enFormulario = false } = {}) {
+        const fallo = e instanceof FalloEnvio ? e : new FalloEnvio('servidor', [String(e && e.message || e)], 0, null);
+        if (enFormulario) mostrarErrorEnFormulario(fallo.mensajes);
+        if (fallo.tipo === 'conflicto') {
+            const recargar = await EsenciaDialogo.confirmar({
+                tipo: 'aviso',
+                titulo: 'La promoción cambió',
+                mensaje: [fallo.mensajes[0] + ' Recarga para ver la versión vigente antes de volver a intentarlo.'],
+                confirmar: 'Recargar',
+                cancelar: enFormulario ? 'Seguir editando' : 'Cerrar',
+            });
+            if (recargar) window.location.reload();
+            return;
+        }
+        const titulos = { validacion: 'Revisa la promoción', red: 'Sin conexión', sesion: 'Sesión expirada', permiso: 'Acceso denegado', servidor: 'No se pudo completar' };
+        await EsenciaDialogo.avisar({ tipo: 'error', titulo: titulos[fallo.tipo] || 'Error', mensaje: fallo.mensajes });
+    }
+
+    /** El mensaje de éxito se muestra tras recargar, con el mismo estilo de los avisos de la página. */
+    function recargarConMensaje(texto) {
+        try { sessionStorage.setItem(CLAVE_MENSAJE, texto || 'Cambios guardados.'); } catch (e) { /* sin almacenamiento */ }
+        window.location.reload();
+    }
+    (function mostrarMensajePendiente() {
+        let texto = null;
+        try { texto = sessionStorage.getItem(CLAVE_MENSAJE); sessionStorage.removeItem(CLAVE_MENSAJE); } catch (e) { texto = null; }
+        const cabecera = document.querySelector('#descuentos-pagina > header');
+        if (!texto || !cabecera) return;
+        const envoltura = document.createElement('div');
+        envoltura.className = 'px-6 md:px-10 mb-4';
+        const aviso = document.createElement('div');
+        aviso.className = 'p-3 rounded bg-emerald-700/10 text-emerald-300';
+        aviso.setAttribute('role', 'status');
+        aviso.id = 'descuentos-mensaje';
+        aviso.textContent = texto;
+        envoltura.append(aviso);
+        cabecera.after(envoltura);
+    })();
+
+    // Activar, desactivar y archivar: la confirmación la pide el componente de
+    // diálogos (data-confirmar); Cancelar no envía nada. Luego se envía por fetch.
+    document.querySelectorAll('form[data-accion-promocion]').forEach((f) => f.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (f.dataset.enviando === '1') return;
+        f.dataset.enviando = '1';
+        f.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+        try {
+            const r = await enviar(f.action, new FormData(f));
+            recargarConMensaje(r.message);
+        } catch (err) {
+            f.dataset.enviando = '0';
+            f.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+            await mostrarFallo(err);
+        }
+    }));
 
     $('promo-btn-vista-previa').addEventListener('click', async () => {
         errorBox.classList.add('hidden');
@@ -480,18 +569,24 @@
             });
             vista.classList.remove('hidden');
         } catch (e) {
-            mostrarError(e.message);
+            await mostrarFallo(e, { enFormulario: true });
         }
     });
 
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (form.dataset.enviando === '1') return;
         errorBox.classList.add('hidden');
+        const guardar = form.querySelector('button[type="submit"]');
+        form.dataset.enviando = '1';
+        if (guardar) guardar.disabled = true;
         try {
-            await enviar(form.action, datosFormulario());
-            window.location.reload();
+            const r = await enviar(form.action, datosFormulario());
+            recargarConMensaje(r.message);
         } catch (err) {
-            mostrarError(err.message);
+            form.dataset.enviando = '0';
+            if (guardar) guardar.disabled = false;
+            await mostrarFallo(err, { enFormulario: true });
         }
     });
 })();

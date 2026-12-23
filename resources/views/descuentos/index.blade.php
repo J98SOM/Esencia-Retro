@@ -176,13 +176,19 @@
                     <div class="flex flex-wrap gap-2 pt-2 border-t border-white/5">
                         <button type="button" class="btn-editar-promocion {{ $claseBotonSecundario }} px-3 py-1.5 text-xs"
                             data-promocion-json="{{ json_encode($datosEdicion($p)) }}">Editar</button>
-                        <form method="POST" action="{{ route('admin.descuentos.estado', $p->id) }}">
+                        <form method="POST" action="{{ route('admin.descuentos.estado', $p->id) }}" data-accion-promocion="estado" data-no-loader="true"
+                            data-confirmar-tipo="aviso" data-confirmar-titulo="{{ $p->activa ? 'Desactivar promoción' : 'Activar promoción' }}" data-confirmar-boton="{{ $p->activa ? 'Desactivar' : 'Activar' }}"
+                            data-confirmar="{{ $p->activa
+                                ? '¿Desactivar «'.$p->nombre.'»? Dejará de aplicarse a las unidades nuevas; lo ya registrado conserva su precio.'
+                                : '¿Activar «'.$p->nombre.'»? Se aplicará a las unidades nuevas en los días programados.' }}">
                             @csrf
                             <input type="hidden" name="version" value="{{ $p->version }}">
                             <input type="hidden" name="activa" value="{{ $p->activa ? 0 : 1 }}">
                             <button type="submit" class="{{ $claseBotonSecundario }} px-3 py-1.5 text-xs">{{ $p->activa ? 'Desactivar' : 'Activar' }}</button>
                         </form>
-                        <form method="POST" action="{{ route('admin.descuentos.archivar', $p->id) }}" onsubmit="return confirm('¿Archivar la promoción {{ addslashes($p->nombre) }}? Dejará de aplicarse; las ventas registradas conservan su descuento.')">
+                        <form method="POST" action="{{ route('admin.descuentos.archivar', $p->id) }}" data-accion-promocion="archivar" data-no-loader="true"
+                            data-confirmar-tipo="peligro" data-confirmar-titulo="Archivar promoción" data-confirmar-boton="Archivar"
+                            data-confirmar="{{ '¿Archivar la promoción «'.$p->nombre.'»? Dejará de aplicarse y no se podrá reactivar; las ventas registradas conservan su descuento.' }}">
                             @csrf
                             <input type="hidden" name="version" value="{{ $p->version }}">
                             <button type="submit" class="px-3 py-1.5 rounded-xl border border-error/30 text-error text-xs font-bold hover:bg-error/10 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-error">Archivar</button>
@@ -224,7 +230,7 @@
             <h3 class="text-2xl font-black text-white" id="modal-promocion-titulo">Nueva promoción</h3>
             <button type="button" onclick="closeModals()" class="text-outline hover:text-white rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary" aria-label="Cerrar"><span class="material-symbols-outlined">close</span></button>
         </div>
-        <form id="form-promocion" method="POST" action="{{ route('admin.descuentos.store') }}" class="space-y-5">
+        <form id="form-promocion" method="POST" action="{{ route('admin.descuentos.store') }}" class="space-y-5" data-no-loader="true" novalidate>
             @csrf
             <input type="hidden" name="version" id="promo-version" value="">
             <input type="hidden" name="id" id="promo-id" value="">
@@ -323,7 +329,7 @@
                 <input type="checkbox" name="activa" value="1" id="promo-activa" checked class="{{ $claseCasilla }}"> Activa
             </label>
 
-            <div id="promo-error" class="hidden p-3 rounded bg-error/20 text-error text-sm" role="alert"></div>
+            <div id="promo-error" class="hidden p-3 rounded-xl bg-error/20 border border-error/30 text-error text-sm" role="alert"></div>
             <div id="promo-vista-previa" class="hidden rounded-xl border border-white/10 p-3 text-sm max-h-56 overflow-y-auto"></div>
 
             <div class="flex flex-col sm:flex-row sm:flex-wrap sm:justify-end gap-3 border-t border-white/5 pt-4">
