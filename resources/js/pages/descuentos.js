@@ -86,180 +86,285 @@ import EsenciaDialogo from '../dialogo.js';
     }
 
     const selector = (() => {
+        const combo = $('promo-combo-productos');
         const input = $('promo-buscar-producto');
+        const flecha = $('promo-desplegar-productos');
+        const panel = $('promo-desplegable');
         const lista = $('promo-resultados');
         const estado = $('promo-busqueda-estado');
         const cuerpo = $('promo-productos-seleccionados');
         const vacio = $('promo-sin-seleccion');
         const total = $('promo-seleccionados-total');
         const porcentaje = $('promo-porcentaje');
-        const MINIMO = Number(cfg.busquedaMinima) || 2;
         const MAXIMO = Number(cfg.maxProductos) || 500;
         const ESPERA_MS = 300;
+        const RELLENO_MINIMO = 8; // si quedan menos opciones visibles, se pide el lote siguiente
         const elegidos = new Map(); // id => producto, en orden de selección
 
+        // Lotes recibidos por texto buscado durante esta apertura del formulario:
+        // q => { q, productos, hayMas, siguiente }. Evita repetir peticiones al
+        // volver al listado inicial después de cada selección.
+        const cache = new Map();
+        let consulta = null; // lotes del texto que se muestra
         let temporizador = null;
-        let secuencia = 0;
+        let secuencia = 0; // cada texto nuevo invalida las respuestas anteriores
         let controlador = null;
-        let resultados = [];
+        let controladorMas = null;
+        let cargandoMas = false;
         let activo = -1;
-        let ultimaBusqueda = '';
-        let hayMas = false;
 
-        function ponerEstado(tipo, texto) {
+        const abierto = () => !panel.classList.contains('hidden');
+        const visibles = () => (consulta ? consulta.productos.filter((p) => !elegidos.has(p.id)) : []);
+        const url = (q, desde) => `${cfg.urlBuscarProductos}?q=${encodeURIComponent(q)}&desde=${desde}`;
+
+        async function pedirJson(q, desde, signal) {
+            const r = await fetch(url(q, desde), {
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                credentials: 'same-origin',
+                signal,
+            });
+            if (!r.ok) throw new Error(`Error ${r.status}`);
+            return r.json();
+        }
+
+        function ponerEstado(tipo, texto, accion) {
             estado.dataset.estado = tipo;
             estado.replaceChildren();
-            estado.className = 'text-xs flex items-center gap-2 ' + (tipo === 'error' ? 'text-error' : 'text-slate-500');
-            if (tipo === 'cargando') {
+            estado.classList.toggle('text-error', tipo === 'error' || tipo === 'limite');
+            estado.classList.toggle('text-slate-400', !(tipo === 'error' || tipo === 'limite'));
+            if (tipo === 'cargando' || tipo === 'cargando-mas') {
                 const giro = document.createElement('span');
                 giro.className = 'inline-block w-3 h-3 border-2 border-primary/30 border-t-primary rounded-full animate-spin';
                 giro.setAttribute('aria-hidden', 'true');
                 estado.append(giro);
             }
-            estado.append(texto);
-            if (tipo === 'error') {
-                const reintentar = document.createElement('button');
-                reintentar.type = 'button';
-                reintentar.id = 'promo-busqueda-reintentar';
-                reintentar.className = 'font-bold text-primary underline underline-offset-2 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded';
-                reintentar.textContent = 'Reintentar';
-                reintentar.addEventListener('click', () => { buscarYa(); input.focus(); });
-                estado.append(reintentar);
+            const t = document.createElement('span');
+            t.className = 'min-w-0';
+            t.textContent = texto;
+            estado.append(t);
+            if (accion) {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.id = accion.id;
+                b.className = 'ml-auto font-bold text-primary underline underline-offset-2 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded';
+                b.textContent = accion.texto;
+                b.addEventListener('mousedown', (e) => e.preventDefault()); // el campo conserva el foco
+                b.addEventListener('click', () => { accion.hacer(); input.focus(); });
+                estado.append(b);
             }
         }
 
-        function cerrarLista() {
-            lista.classList.add('hidden');
-            input.setAttribute('aria-expanded', 'false');
-            input.removeAttribute('aria-activedescendant');
-            activo = -1;
+        function estadoDeLista() {
+            const hay = visibles().length;
+            if (!consulta) return;
+            if (cargandoMas) { ponerEstado('cargando-mas', 'Cargando más productos…'); return; }
+            if (!hay && !consulta.hayMas) {
+                if (!consulta.productos.length) {
+                    ponerEstado('vacio', consulta.q ? `Sin coincidencias para «${consulta.q}» entre los productos activos.` : 'No hay productos activos en el catálogo.');
+                } else {
+                    ponerEstado('vacio', 'Todos los productos de esta lista ya están seleccionados.');
+                }
+                return;
+            }
+            ponerEstado('resultados', consulta.hayMas
+                ? `${hay} producto(s) en la lista · desplázate para cargar más`
+                : `${hay} producto(s) disponibles${consulta.q ? ` para «${consulta.q}»` : ''}`,
+            consulta.hayMas ? { id: 'promo-cargar-mas', texto: 'Cargar más', hacer: cargarMas } : null);
         }
 
         function marcarActivo(i) {
             const opciones = lista.querySelectorAll('[role="option"]');
-            if (!opciones.length) return;
+            if (!opciones.length) { activo = -1; input.removeAttribute('aria-activedescendant'); return; }
             activo = (i + opciones.length) % opciones.length;
             opciones.forEach((o, k) => {
                 const sel = k === activo;
                 o.setAttribute('aria-selected', sel ? 'true' : 'false');
-                o.classList.toggle('bg-primary/10', sel);
+                o.classList.toggle('bg-primary/15', sel);
+                o.classList.toggle('border-l-primary', sel);
             });
             input.setAttribute('aria-activedescendant', opciones[activo].id);
             opciones[activo].scrollIntoView({ block: 'nearest' });
         }
 
-        function pintarResultados(datos) {
-            resultados = datos.productos || [];
-            hayMas = !!datos.hay_mas;
-            lista.replaceChildren();
-            activo = -1;
-            if (!resultados.length) {
-                cerrarLista();
-                ponerEstado('vacio', `Sin coincidencias para «${datos.q}» entre los productos activos.`);
-                return;
-            }
-            resultados.forEach((p, i) => {
-                const ya = elegidos.has(p.id);
-                const op = document.createElement('div');
-                op.id = `promo-resultado-${p.id}`;
-                op.setAttribute('role', 'option');
-                op.setAttribute('aria-selected', 'false');
-                op.setAttribute('aria-disabled', ya ? 'true' : 'false');
-                op.dataset.productoId = p.id;
-                op.className = 'flex items-center justify-between gap-3 px-3 py-2 border-b border-white/5 last:border-b-0 '
-                    + (ya ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:bg-primary/10');
-                const izq = document.createElement('div');
-                izq.className = 'min-w-0';
-                const nombre = document.createElement('p');
-                nombre.className = 'text-sm font-bold text-white truncate';
-                nombre.textContent = p.nombre;
-                const cat = document.createElement('p');
-                cat.className = 'text-xs text-slate-500 truncate';
-                cat.textContent = p.categoria || 'Sin categoría';
-                izq.append(nombre, cat);
-                const der = document.createElement('div');
-                der.className = 'text-right shrink-0';
-                const precio = document.createElement('p');
-                precio.className = 'text-sm font-bold text-slate-200';
-                precio.textContent = p.precio_texto;
-                der.append(precio);
-                if (ya) {
-                    const marca = document.createElement('p');
-                    marca.className = 'text-[10px] font-black uppercase tracking-wider text-primary';
-                    marca.textContent = 'Agregado';
-                    der.append(marca);
-                }
-                op.append(izq, der);
-                // mousedown: se agrega antes de que el campo pierda el foco
-                op.addEventListener('mousedown', (e) => { e.preventDefault(); agregar(p); });
-                op.addEventListener('mousemove', () => { if (activo !== i) marcarActivo(i); });
-                lista.append(op);
-            });
-            lista.classList.remove('hidden');
-            input.setAttribute('aria-expanded', 'true');
-            ponerEstado('resultados', datos.hay_mas
-                ? `Se muestran los primeros ${resultados.length} resultados: escribe más letras para afinar.`
-                : `${resultados.length} coincidencia(s).`);
+        function opcion(p, i) {
+            const op = document.createElement('div');
+            op.id = `promo-resultado-${p.id}`;
+            op.setAttribute('role', 'option');
+            op.setAttribute('aria-selected', 'false');
+            op.dataset.productoId = p.id;
+            op.className = 'group flex items-center gap-3 px-3 py-2.5 border-b border-white/5 border-l-2 border-l-transparent last:border-b-0 cursor-pointer hover:bg-primary/10';
+            const izq = document.createElement('div');
+            izq.className = 'min-w-0 flex-1';
+            const nombre = document.createElement('p');
+            nombre.className = 'text-sm font-bold text-white truncate';
+            nombre.textContent = p.nombre;
+            const cat = document.createElement('p');
+            cat.className = 'text-xs text-slate-500 truncate';
+            cat.textContent = p.categoria || 'Sin categoría';
+            izq.append(nombre, cat);
+            const precio = document.createElement('p');
+            precio.className = 'shrink-0 text-sm font-bold text-slate-200 whitespace-nowrap';
+            precio.textContent = p.precio_texto;
+            const mas = document.createElement('span');
+            mas.className = 'material-symbols-outlined shrink-0 text-primary text-xl group-hover:scale-110 transition-transform';
+            mas.setAttribute('aria-hidden', 'true');
+            mas.textContent = 'add_circle';
+            op.append(izq, precio, mas);
+            op.title = `Agregar ${p.nombre}`;
+            // mousedown: se agrega sin que el campo pierda el foco
+            op.addEventListener('mousedown', (e) => { e.preventDefault(); agregar(p); });
+            op.addEventListener('mousemove', () => { if (activo !== i) marcarActivo(i); });
+            return op;
         }
 
-        async function buscar(texto) {
-            const turno = ++secuencia;
+        function pintarLista() {
+            const previo = activo;
+            const arriba = lista.scrollTop;
+            lista.replaceChildren(...visibles().map(opcion));
+            lista.scrollTop = arriba;
+            activo = -1;
+            if (previo >= 0) marcarActivo(Math.min(previo, visibles().length - 1));
+            estadoDeLista();
+        }
+
+        function abrir() {
+            if (!abierto()) {
+                panel.classList.remove('hidden');
+                input.setAttribute('aria-expanded', 'true');
+                flecha.setAttribute('aria-expanded', 'true');
+                flecha.querySelector('[data-flecha]').classList.add('rotate-180');
+            }
+            const q = input.value.trim();
+            if (consulta && consulta.q === q) { pintarLista(); rellenar(); } else usar(q);
+        }
+
+        function cerrar() {
+            clearTimeout(temporizador);
+            panel.classList.add('hidden');
+            input.setAttribute('aria-expanded', 'false');
+            flecha.setAttribute('aria-expanded', 'false');
+            flecha.querySelector('[data-flecha]').classList.remove('rotate-180');
+            input.removeAttribute('aria-activedescendant');
+            activo = -1;
+        }
+
+        /** Muestra el texto q: desde lo ya recibido o con una petición nueva. */
+        function usar(q) {
+            clearTimeout(temporizador);
+            secuencia++;
             if (controlador) controlador.abort();
+            if (controladorMas) controladorMas.abort();
+            cargandoMas = false;
+            activo = -1;
+            if (cache.has(q)) {
+                consulta = cache.get(q);
+                lista.scrollTop = 0;
+                pintarLista();
+                rellenar();
+                return;
+            }
+            pedirPrimerLote(q);
+        }
+
+        async function pedirPrimerLote(q) {
+            const turno = secuencia;
             controlador = new AbortController();
-            ultimaBusqueda = texto;
-            ponerEstado('cargando', 'Buscando…');
+            ponerEstado('cargando', q ? `Buscando «${q}»…` : 'Cargando productos…');
             try {
-                const r = await fetch(`${cfg.urlBuscarProductos}?q=${encodeURIComponent(texto)}`, {
-                    headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-                    credentials: 'same-origin',
-                    signal: controlador.signal,
-                });
-                if (turno !== secuencia) return; // llegó tarde: hay una búsqueda más reciente
-                if (!r.ok) throw new Error(`Error ${r.status}`);
-                const datos = await r.json();
-                if (turno !== secuencia) return;
-                pintarResultados(datos);
+                const datos = await pedirJson(q, 0, controlador.signal);
+                if (turno !== secuencia) return; // llegó tarde: hay un texto más reciente
+                consulta = { q, productos: datos.productos || [], hayMas: !!datos.hay_mas, siguiente: datos.siguiente };
+                cache.set(q, consulta);
+                lista.scrollTop = 0;
+                pintarLista();
+                rellenar();
             } catch (e) {
                 if (turno !== secuencia || e.name === 'AbortError') return;
-                cerrarLista();
-                ponerEstado('error', 'No se pudo buscar en el catálogo (revisa la conexión).');
+                consulta = null;
+                lista.replaceChildren();
+                ponerEstado('error', 'No se pudo cargar el catálogo (revisa la conexión).',
+                    { id: 'promo-busqueda-reintentar', texto: 'Reintentar', hacer: () => usar(input.value.trim()) });
             }
         }
 
-        function buscarYa() {
-            clearTimeout(temporizador);
-            const texto = input.value.trim();
-            if (texto.length < MINIMO) {
-                secuencia++; // descarta respuestas pendientes
-                if (controlador) controlador.abort();
-                cerrarLista();
-                ponerEstado('inicial', `Escribe al menos ${MINIMO} letras para buscar en el catálogo.`);
-                return;
+        /** Lote siguiente del texto que se muestra (al desplazarse o con el teclado). */
+        async function cargarMas() {
+            if (!consulta || !consulta.hayMas || cargandoMas) return;
+            const turno = secuencia;
+            const actual = consulta;
+            cargandoMas = true;
+            controladorMas = new AbortController();
+            estadoDeLista();
+            try {
+                const datos = await pedirJson(actual.q, actual.siguiente, controladorMas.signal);
+                if (turno !== secuencia) return;
+                const ya = new Set(actual.productos.map((p) => p.id));
+                (datos.productos || []).forEach((p) => { if (!ya.has(p.id)) actual.productos.push(p); });
+                actual.hayMas = !!datos.hay_mas;
+                actual.siguiente = datos.siguiente;
+                cargandoMas = false;
+                pintarLista();
+                rellenar();
+            } catch (e) {
+                if (turno !== secuencia || e.name === 'AbortError') return;
+                cargandoMas = false;
+                ponerEstado('error', 'No se pudieron cargar más productos.',
+                    { id: 'promo-busqueda-reintentar', texto: 'Reintentar', hacer: cargarMas });
             }
-            buscar(texto);
         }
+
+        /** Pide el lote siguiente si la lista quedó corta (p. ej. por productos ya elegidos). */
+        function rellenar() {
+            if (!abierto() || !consulta || !consulta.hayMas || cargandoMas) return;
+            const sinDesplazar = lista.scrollHeight <= lista.clientHeight + 40;
+            if (visibles().length < RELLENO_MINIMO || sinDesplazar) cargarMas();
+        }
+
+        lista.addEventListener('scroll', () => {
+            if (lista.scrollTop + lista.clientHeight >= lista.scrollHeight - 48) cargarMas();
+        });
 
         input.addEventListener('input', () => {
-            clearTimeout(temporizador);
-            temporizador = setTimeout(buscarYa, ESPERA_MS);
-        });
-        input.addEventListener('focus', () => {
-            if (resultados.length && input.value.trim() === ultimaBusqueda && ultimaBusqueda.length >= MINIMO) {
-                lista.classList.remove('hidden');
+            if (!abierto()) {
+                panel.classList.remove('hidden');
                 input.setAttribute('aria-expanded', 'true');
+                flecha.setAttribute('aria-expanded', 'true');
+                flecha.querySelector('[data-flecha]').classList.add('rotate-180');
             }
+            clearTimeout(temporizador);
+            temporizador = setTimeout(() => usar(input.value.trim()), ESPERA_MS);
         });
-        input.addEventListener('blur', () => setTimeout(cerrarLista, 120));
+        input.addEventListener('click', () => { if (!abierto()) abrir(); });
+        flecha.addEventListener('mousedown', (e) => e.preventDefault());
+        flecha.addEventListener('click', () => {
+            if (abierto()) { cerrar(); return; }
+            input.focus();
+            abrir();
+        });
+        // Cerrar al pulsar fuera del campo y su lista, o al salir con Tab
+        document.addEventListener('pointerdown', (e) => { if (abierto() && !combo.contains(e.target)) cerrar(); }, true);
+        combo.addEventListener('focusout', (e) => { if (e.relatedTarget && !combo.contains(e.relatedTarget)) cerrar(); });
         input.addEventListener('keydown', (e) => {
-            const abierta = !lista.classList.contains('hidden');
-            if (e.key === 'ArrowDown' && abierta) { e.preventDefault(); marcarActivo(activo + 1); }
-            else if (e.key === 'ArrowUp' && abierta) { e.preventDefault(); marcarActivo(activo - 1); }
-            else if (e.key === 'Enter') {
-                // Enter en el buscador nunca envía el formulario de la promoción
+            const n = lista.querySelectorAll('[role="option"]').length;
+            if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                if (abierta && activo >= 0 && resultados[activo]) agregar(resultados[activo]);
-                else buscarYa();
-            } else if (e.key === 'Escape' && abierta) { e.preventDefault(); cerrarLista(); }
+                if (!abierto()) { abrir(); return; }
+                if (activo >= n - 1 && consulta && consulta.hayMas) { cargarMas(); return; }
+                marcarActivo(activo + 1);
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (abierto()) marcarActivo(activo <= 0 ? n - 1 : activo - 1);
+            } else if (e.key === 'Enter') {
+                // Enter en el selector nunca envía el formulario de la promoción
+                e.preventDefault();
+                if (!abierto()) { abrir(); return; }
+                const p = visibles()[activo];
+                if (p) agregar(p);
+            } else if (e.key === 'Escape' && abierto()) {
+                e.preventDefault();
+                e.stopPropagation();
+                cerrar();
+            }
         });
 
         function celda(clases, texto) {
@@ -333,23 +438,26 @@ import EsenciaDialogo from '../dialogo.js';
         function agregar(p) {
             if (!p || elegidos.has(p.id)) return; // sin duplicados
             if (elegidos.size >= MAXIMO) {
-                ponerEstado('error', `Una promoción admite hasta ${MAXIMO} productos; usa «Categorías completas» o «Todos los productos».`);
+                ponerEstado('limite', `Una promoción admite hasta ${MAXIMO} productos; usa «Categorías completas» o «Todos los productos».`);
                 return;
             }
             elegidos.set(p.id, p);
             pintarTabla();
-            // La lista sigue abierta (selección sucesiva) y marca el agregado
-            if (resultados.length) pintarResultados({ q: ultimaBusqueda, productos: resultados, hay_mas: hayMas });
-            const i = resultados.findIndex((r) => r.id === p.id);
-            if (i >= 0) marcarActivo(i);
+            input.focus();
+            // El dropdown sigue abierto para seguir agregando; el campo vuelve al listado inicial
+            if (input.value !== '') {
+                input.value = '';
+                usar('');
+            } else {
+                pintarLista();
+                rellenar();
+            }
         }
 
         function retirar(id) {
             elegidos.delete(id);
             pintarTabla();
-            if (!lista.classList.contains('hidden')) {
-                pintarResultados({ q: ultimaBusqueda, productos: resultados, hay_mas: hayMas });
-            }
+            if (abierto()) pintarLista();
         }
 
         porcentaje.addEventListener('input', pintarTabla);
@@ -357,14 +465,17 @@ import EsenciaDialogo from '../dialogo.js';
         return {
             limpiar() {
                 elegidos.clear();
-                resultados = [];
-                ultimaBusqueda = '';
+                cache.clear();
+                consulta = null;
                 secuencia++;
                 if (controlador) controlador.abort();
+                if (controladorMas) controladorMas.abort();
+                cargandoMas = false;
                 clearTimeout(temporizador);
                 input.value = '';
-                cerrarLista();
-                ponerEstado('inicial', `Escribe al menos ${MINIMO} letras para buscar en el catálogo.`);
+                lista.replaceChildren();
+                cerrar();
+                ponerEstado('inicial', '');
                 pintarTabla();
             },
             cargar(productos) {

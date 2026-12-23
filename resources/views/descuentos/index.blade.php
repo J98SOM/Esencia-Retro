@@ -217,7 +217,6 @@
         'urlActualizar' => url('/admin/descuentos'),
         'urlVistaPrevia' => route('admin.descuentos.vista_previa'),
         'urlBuscarProductos' => route('admin.descuentos.productos'),
-        'busquedaMinima' => \App\Http\Controllers\DescuentoController::BUSQUEDA_MINIMA,
         'maxProductos' => \App\Support\Descuentos\GestionPromociones::MAX_PRODUCTOS,
     ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) !!}</script>
     @vite('resources/js/pages/descuentos.js')
@@ -283,16 +282,25 @@
                     <label class="flex items-center gap-2 cursor-pointer"><input type="radio" name="alcance" value="categorias" class="{{ $claseOpcion }}"> Categorías completas</label>
                 </div>
                 <div data-panel-alcance="productos" class="hidden space-y-3" id="promo-selector-productos">
-                    <div class="relative">
-                        <label for="promo-buscar-producto" class="sr-only">Buscar producto por nombre</label>
-                        <span class="material-symbols-outlined absolute left-3 top-2.5 text-slate-500 text-lg pointer-events-none" aria-hidden="true">search</span>
-                        <input type="search" id="promo-buscar-producto" autocomplete="off" spellcheck="false" maxlength="80"
-                            role="combobox" aria-expanded="false" aria-controls="promo-resultados" aria-autocomplete="list" aria-describedby="promo-busqueda-estado"
-                            placeholder="Escribe el nombre del producto..." class="w-full {{ $claseCampo }} pl-10 pr-4 py-2 text-sm">
-                        <div id="promo-resultados" role="listbox" aria-label="Productos encontrados"
-                            class="hidden absolute z-20 left-0 right-0 mt-1 max-h-64 overflow-y-auto rounded-xl bg-surface-container-high border border-white/10 shadow-2xl"></div>
+                    <div class="relative" id="promo-combo-productos">
+                        <label for="promo-buscar-producto" class="block text-xs font-bold uppercase tracking-widest text-slate-400 mb-1">Agregar productos</label>
+                        <div class="relative">
+                            <span class="absolute inset-y-0 left-3 flex items-center pointer-events-none" aria-hidden="true"><span class="material-symbols-outlined text-slate-500 text-lg leading-none">search</span></span>
+                            <input type="text" id="promo-buscar-producto" autocomplete="off" spellcheck="false" maxlength="80" enterkeyhint="search"
+                                role="combobox" aria-expanded="false" aria-controls="promo-resultados" aria-autocomplete="list" aria-haspopup="listbox"
+                                placeholder="Elige del catálogo o escribe para filtrar..." class="w-full {{ $claseCampo }} pl-10 pr-12 py-2 text-sm">
+                            <button type="button" id="promo-desplegar-productos" tabindex="-1" aria-label="Mostrar productos" aria-controls="promo-resultados" aria-expanded="false"
+                                class="absolute inset-y-0 my-auto right-1 w-9 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                                <span class="material-symbols-outlined leading-none transition-transform duration-150" data-flecha aria-hidden="true">expand_more</span>
+                            </button>
+                        </div>
+                        <div id="promo-desplegable" class="hidden absolute z-30 left-0 right-0 mt-1 rounded-xl bg-surface-container-high border border-primary/30 shadow-2xl shadow-black/60 overflow-hidden">
+                            <div id="promo-resultados" role="listbox" aria-label="Productos disponibles" tabindex="-1"
+                                class="max-h-[min(18rem,45vh)] overflow-y-auto overscroll-contain"></div>
+                            <p id="promo-busqueda-estado" class="px-3 py-2 border-t border-white/10 bg-black/20 text-xs text-slate-400 flex flex-wrap items-center gap-2" aria-live="polite" data-estado="inicial"></p>
+                        </div>
                     </div>
-                    <p id="promo-busqueda-estado" class="text-xs text-slate-500 flex items-center gap-2" aria-live="polite" data-estado="inicial">Escribe al menos {{ \App\Http\Controllers\DescuentoController::BUSQUEDA_MINIMA }} letras para buscar en el catálogo.</p>
+                    <p class="text-xs text-slate-500">Pulsa el campo para ver los productos activos en orden alfabético; escribe para filtrar por nombre. Los ya seleccionados no se repiten en la lista.</p>
                     <div class="rounded-xl border border-white/10 overflow-hidden">
                         <div class="flex items-center justify-between gap-2 px-3 py-2 bg-white/[0.03] border-b border-white/10">
                             <p class="text-xs font-bold uppercase tracking-widest text-slate-400">Productos seleccionados</p>
@@ -311,7 +319,7 @@
                                 </thead>
                                 <tbody id="promo-productos-seleccionados"></tbody>
                             </table>
-                            <p id="promo-sin-seleccion" class="px-3 py-6 text-sm text-slate-500 text-center">Aún no hay productos seleccionados. Búscalos por nombre y pulsa el resultado para agregarlo.</p>
+                            <p id="promo-sin-seleccion" class="px-3 py-6 text-sm text-slate-500 text-center">Aún no hay productos seleccionados. Ábrelos desde el campo «Agregar productos» y pulsa cada uno para agregarlo.</p>
                         </div>
                     </div>
                     <p class="text-xs text-slate-500">El precio con descuento es una referencia del porcentaje escrito; el servidor lo calcula y lo valida al guardar y en la vista previa.</p>

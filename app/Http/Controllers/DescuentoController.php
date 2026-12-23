@@ -26,10 +26,11 @@ use Throwable;
  */
 class DescuentoController extends Controller
 {
-    /** Letras mínimas y resultados máximos del buscador de productos del formulario. */
-    public const BUSQUEDA_MINIMA = 2;
-
+    /** Resultados por lote del selector de productos del formulario. */
     public const BUSQUEDA_LIMITE = 20;
+
+    /** Desplazamiento máximo aceptado al pedir lotes siguientes (protege la paginación). */
+    public const BUSQUEDA_DESDE_MAXIMO = 10000;
 
     public function index(Request $request)
     {
@@ -104,33 +105,39 @@ class DescuentoController extends Controller
     }
 
     /**
-     * Buscador del formulario (productos específicos): coincidencias por nombre
-     * entre los productos activos, limitadas y en una sola consulta. El
-     * navegador nunca recibe el catálogo completo. Los productos archivados no se
-     * ofrecen; los que ya tenía una promoción se cargan con ella al editarla.
+     * Selector del formulario (productos específicos), por lotes y en una sola
+     * consulta por lote. Sin texto lista los productos activos en orden
+     * alfabético; con texto filtra por nombre (primero los que empiezan por el
+     * texto). `desde` pide el lote siguiente. El navegador nunca recibe el
+     * catálogo completo. Los productos archivados no se ofrecen; los que ya
+     * tenía una promoción se cargan con ella al editarla.
      */
     public function buscarProductos(Request $request)
     {
         $texto = $request->query('q');
         $texto = is_string($texto) ? mb_substr(trim((string) preg_replace('/\s+/u', ' ', $texto)), 0, 80) : '';
-        if (mb_strlen($texto) < self::BUSQUEDA_MINIMA) {
-            return response()->json(['q' => $texto, 'productos' => [], 'hay_mas' => false, 'minimo' => self::BUSQUEDA_MINIMA]);
-        }
+        $desde = $request->query('desde');
+        $desde = is_string($desde) && preg_match('/^\d{1,5}$/', $desde) ? min((int) $desde, self::BUSQUEDA_DESDE_MAXIMO) : 0;
 
-        $literal = addcslashes($texto, '\\%_');
-        $filas = Producto::activos()
-            ->where('nombre', 'like', '%'.$literal.'%')
-            // Primero los que empiezan por el texto buscado
-            ->orderByRaw('CASE WHEN nombre LIKE ? THEN 0 ELSE 1 END', [$literal.'%'])
-            ->orderBy('nombre')->orderBy('id')
+        $consulta = Producto::activos();
+        if ($texto !== '') {
+            $literal = addcslashes($texto, '\\%_');
+            $consulta->where('nombre', 'like', '%'.$literal.'%')
+                ->orderByRaw('CASE WHEN nombre LIKE ? THEN 0 ELSE 1 END', [$literal.'%']);
+        }
+        $filas = $consulta->orderBy('nombre')->orderBy('id')
+            ->offset($desde)
             ->limit(self::BUSQUEDA_LIMITE + 1)
             ->get(['id', 'nombre', 'categoria', 'precio', 'archivado_at']);
 
+        $hayMas = $filas->count() > self::BUSQUEDA_LIMITE && $desde + self::BUSQUEDA_LIMITE <= self::BUSQUEDA_DESDE_MAXIMO;
+
         return response()->json([
             'q' => $texto,
+            'desde' => $desde,
             'productos' => $filas->take(self::BUSQUEDA_LIMITE)->map(fn (Producto $p) => self::productoJson($p))->values(),
-            'hay_mas' => $filas->count() > self::BUSQUEDA_LIMITE,
-            'minimo' => self::BUSQUEDA_MINIMA,
+            'hay_mas' => $hayMas,
+            'siguiente' => $hayMas ? $desde + self::BUSQUEDA_LIMITE : null,
         ]);
     }
 

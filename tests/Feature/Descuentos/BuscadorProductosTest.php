@@ -66,16 +66,56 @@ class BuscadorProductosTest extends TestCase
         $this->assertFalse($r->json('hay_mas'));
     }
 
-    public function test_texto_corto_no_consulta_y_comodines_se_buscan_literalmente(): void
+    public function test_carga_por_lotes_sin_repetir_y_valida_el_desplazamiento(): void
+    {
+        $this->catalogoGrande(45);
+        $this->actingAs($this->admin());
+
+        DB::enableQueryLog();
+        $lote1 = $this->getJson('/admin/descuentos/productos')->assertOk()->assertJson(['desde' => 0, 'hay_mas' => true, 'siguiente' => 20]);
+        $lote2 = $this->getJson('/admin/descuentos/productos?desde=20')->assertOk()->assertJson(['desde' => 20, 'hay_mas' => true, 'siguiente' => 40]);
+        $lote3 = $this->getJson('/admin/descuentos/productos?desde=40')->assertOk()->assertJson(['desde' => 40, 'hay_mas' => false, 'siguiente' => null]);
+        $consultas = collect(DB::getQueryLog())->filter(fn ($q) => str_contains($q['query'], '`productos`'))->count();
+        DB::disableQueryLog();
+        $this->assertSame(3, $consultas, 'Una consulta por lote');
+
+        $nombres = collect([$lote1, $lote2, $lote3])->flatMap(fn ($r) => collect($r->json('productos'))->pluck('nombre'))->all();
+        $this->assertCount(45, $nombres);
+        $this->assertSame(array_values(array_unique($nombres)), $nombres, 'Los lotes no se repiten');
+        $esperado = $nombres;
+        sort($esperado);
+        $this->assertSame($esperado, $nombres, 'Orden alfabético continuo entre lotes');
+        $this->assertCount(20, $lote1->json('productos'));
+        $this->assertCount(5, $lote3->json('productos'));
+
+        // Lotes de una búsqueda filtrada
+        $this->getJson('/admin/descuentos/productos?q=ficticio&desde=40')->assertOk()->assertJsonCount(5, 'productos')->assertJson(['hay_mas' => false]);
+
+        // Desplazamientos inválidos vuelven al inicio; los enormes se acotan
+        foreach (['-1', 'abc', '1e3', '20.5'] as $malo) {
+            $this->getJson('/admin/descuentos/productos?desde='.urlencode($malo))->assertOk()->assertJson(['desde' => 0]);
+        }
+        $this->getJson('/admin/descuentos/productos?desde[]=20')->assertOk()->assertJson(['desde' => 0]);
+        $this->getJson('/admin/descuentos/productos?desde=99999')->assertOk()
+            ->assertJson(['desde' => DescuentoController::BUSQUEDA_DESDE_MAXIMO, 'productos' => [], 'hay_mas' => false]);
+    }
+
+    public function test_sin_texto_lista_los_activos_en_orden_alfabetico_y_comodines_se_buscan_literalmente(): void
     {
         Producto::create(['nombre' => 'Mojito', 'precio' => 30000, 'categoria' => 'Cocteles']);
         Producto::create(['nombre' => 'Promo 50% limón', 'precio' => 9000, 'categoria' => 'Cocteles']);
         Producto::create(['nombre' => 'Agua_con gas', 'precio' => 4000, 'categoria' => 'Bebidas']);
+        Producto::create(['nombre' => 'Zumo viejo', 'precio' => 5000, 'categoria' => 'Bebidas'])->forceFill(['archivado_at' => now()])->save();
         $this->actingAs($this->admin());
 
-        $this->getJson('/admin/descuentos/productos?q=m')->assertOk()->assertJson(['productos' => [], 'hay_mas' => false, 'minimo' => 2]);
-        $this->getJson('/admin/descuentos/productos')->assertOk()->assertJson(['productos' => []]);
-        $this->getJson('/admin/descuentos/productos?q[]=mo')->assertOk()->assertJson(['productos' => []]);
+        // Al abrir el desplegable (sin texto, o con un texto que no es cadena): activos en orden alfabético
+        $alfabetico = ['Agua_con gas', 'Mojito', 'Promo 50% limón'];
+        foreach (['/admin/descuentos/productos', '/admin/descuentos/productos?q=', '/admin/descuentos/productos?q=%20%20', '/admin/descuentos/productos?q[]=mo'] as $ruta) {
+            $r = $this->getJson($ruta)->assertOk()->assertJson(['q' => '', 'desde' => 0, 'hay_mas' => false, 'siguiente' => null]);
+            $this->assertSame($alfabetico, collect($r->json('productos'))->pluck('nombre')->all(), $ruta);
+        }
+        // Una letra ya filtra
+        $this->assertSame(['Mojito', 'Promo 50% limón'], collect($this->getJson('/admin/descuentos/productos?q=m')->json('productos'))->pluck('nombre')->all());
 
         $this->assertSame(['Promo 50% limón'], collect($this->getJson('/admin/descuentos/productos?q='.urlencode('0%'))->json('productos'))->pluck('nombre')->all());
         $this->assertSame([], $this->getJson('/admin/descuentos/productos?q='.urlencode('%%'))->json('productos'));
