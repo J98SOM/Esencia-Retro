@@ -37,6 +37,9 @@ final class Permisos
         'mesas.administrar' => [Roles::ADMIN],
         'mesas.administrativas' => [Roles::ADMIN],
         'productos.administrar' => [Roles::ADMIN],
+        // Descuentos programados: crear, editar, activar, desactivar y archivar. Cocina y
+        // mesero solo consultan los precios vigentes (productos.consultar).
+        'descuentos.administrar' => [Roles::ADMIN],
         'inventario.administrar' => [Roles::ADMIN],
         'facturas.eliminar' => [Roles::ADMIN],
         'alquiler.gestionar' => [Roles::ADMIN],

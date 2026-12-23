@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\ProductoController;
 use App\Http\Controllers\Api\RoleController;
 use App\Http\Controllers\Api\KitchenController;
 use App\Http\Controllers\CajaController;
+use App\Http\Controllers\DescuentoController;
 use App\Models\Factura;
 use App\Models\RealtimeEvent;
 use App\Support\AccesoTiempoReal;
@@ -118,6 +119,18 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     // Kitchen endpoints (for cocina users)
+    // Descuentos programados: administración solo para admin; consulta de precios
+    // vigentes para los tres roles (permiso productos.consultar).
+    Route::middleware('permiso:descuentos.administrar')->group(function () {
+        Route::get('/descuentos', [DescuentoController::class, 'index'])->name('api.descuentos.index');
+        Route::post('/descuentos', [DescuentoController::class, 'store'])->name('api.descuentos.store');
+        Route::post('/descuentos/vista-previa', [DescuentoController::class, 'vistaPrevia'])->name('api.descuentos.vista_previa');
+        Route::put('/descuentos/{id}', [DescuentoController::class, 'update'])->whereNumber('id')->name('api.descuentos.update');
+        Route::post('/descuentos/{id}/estado', [DescuentoController::class, 'estado'])->whereNumber('id')->name('api.descuentos.estado');
+        Route::post('/descuentos/{id}/archivar', [DescuentoController::class, 'archivar'])->whereNumber('id')->name('api.descuentos.archivar');
+    });
+    Route::get('/precios-vigentes', [DescuentoController::class, 'preciosVigentes'])->middleware('permiso:productos.consultar')->name('api.precios_vigentes');
+
     Route::middleware('permiso:cocina.gestionar')->group(function () {
         // Pedidos reales de MySQL (App\Support\Cocina\PedidosCocina, igual que /admin/cocina).
         // orders/{id} = factura (pedido completo, exige "version"); items/{id} = ítem.

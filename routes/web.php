@@ -4,6 +4,7 @@ use App\Http\Controllers\AlquilerController;
 use App\Http\Controllers\InventarioController;
 use App\Http\Controllers\MesaController;
 use App\Http\Controllers\CajaController;
+use App\Http\Controllers\DescuentoController;
 use App\Models\Factura;
 use App\Models\Mesa;
 use App\Models\Producto;
@@ -964,6 +965,19 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
 
         return response()->stream($callback, 200, $headers);
     })->middleware('permiso:reportes.ver')->name('reportes.exportar');
+
+    // Descuentos programados (etapa 05.3.1): solo administración. Las ventas aplican
+    // los precios vigentes con App\Support\Descuentos\PreciosPromocionales.
+    Route::middleware('permiso:descuentos.administrar')->group(function () {
+        Route::get('/descuentos', [DescuentoController::class, 'index'])->name('descuentos');
+        Route::post('/descuentos', [DescuentoController::class, 'store'])->name('descuentos.store');
+        Route::post('/descuentos/vista-previa', [DescuentoController::class, 'vistaPrevia'])->name('descuentos.vista_previa');
+        Route::post('/descuentos/{id}', [DescuentoController::class, 'update'])->whereNumber('id')->name('descuentos.update');
+        Route::post('/descuentos/{id}/estado', [DescuentoController::class, 'estado'])->whereNumber('id')->name('descuentos.estado');
+        Route::post('/descuentos/{id}/archivar', [DescuentoController::class, 'archivar'])->whereNumber('id')->name('descuentos.archivar');
+    });
+    // Precios vigentes (con promoción) para registrar pedidos y ventas: los tres roles
+    Route::get('/precios-vigentes', [DescuentoController::class, 'preciosVigentes'])->middleware('permiso:productos.consultar')->name('precios_vigentes');
 
     // Alquileres (solo facturas tipo "evento"; ver AlquilerController)
     Route::middleware('permiso:alquiler.gestionar')->group(function () {

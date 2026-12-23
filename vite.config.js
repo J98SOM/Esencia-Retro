@@ -16,6 +16,8 @@ export default defineConfig({
                 'resources/js/cobros-pendientes.js',
                 // Cocina: lista de pedidos en tiempo real (ver resources/views/cocina/index.blade.php)
                 'resources/js/pages/cocina.js',
+                // Descuentos programados (ver resources/views/descuentos/index.blade.php)
+                'resources/js/pages/descuentos.js',
             ],
             refresh: true,
         }),

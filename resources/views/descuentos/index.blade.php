@@ -1,0 +1,293 @@
+@extends('layouts.admin')
+
+@section('title', 'Esencia Retro - Descuentos')
+
+@php
+    use App\Models\Promocion;
+    use App\Support\Descuentos\PreciosPromocionales;
+    use App\Support\Dinero;
+
+    $pct = fn (Promocion $p) => PreciosPromocionales::porcentajeCorto(PreciosPromocionales::centesimasDesdeTexto($p->porcentajeTexto()));
+    $cuando = function (Promocion $p) {
+        if ($p->modalidad === Promocion::SEMANAL) {
+            return 'Cada semana: '.$p->dias->pluck('dia_semana')->filter()->sort()->map(fn ($d) => Promocion::DIAS_SEMANA[(int) $d] ?? $d)->implode(', ');
+        }
+        if ($p->modalidad === Promocion::MENSUAL) {
+            return 'Cada mes, días: '.$p->dias->pluck('dia_mes')->filter()->sort()->implode(', ');
+        }
+        return 'Fechas: '.$p->dias->pluck('fecha')->filter()->sort()->map(fn ($f) => \Carbon\Carbon::parse($f)->format('d/m/Y'))->implode(', ');
+    };
+    $aQue = function (Promocion $p) {
+        if ($p->alcance === Promocion::TODOS) {
+            return 'Todos los productos';
+        }
+        if ($p->alcance === Promocion::CATEGORIAS) {
+            return 'Categorías: '.$p->alcances->pluck('categoria')->filter()->implode(', ');
+        }
+        return 'Productos: '.$p->alcances->map(fn ($a) => ($a->producto->nombre ?? '#'.$a->producto_id).($a->producto?->estaArchivado() ? ' (archivado)' : ''))->implode(', ');
+    };
+    $datosEdicion = fn (Promocion $p) => [
+        'id' => $p->id,
+        'version' => $p->version,
+        'nombre' => $p->nombre,
+        'porcentaje' => $p->porcentajeTexto(),
+        'modalidad' => $p->modalidad,
+        'alcance' => $p->alcance,
+        'activa' => $p->activa,
+        'dias_semana' => $p->dias->pluck('dia_semana')->filter()->map(fn ($d) => (int) $d)->values(),
+        'dias_mes' => $p->dias->pluck('dia_mes')->filter()->map(fn ($d) => (int) $d)->values(),
+        'fechas' => $p->dias->pluck('fecha')->filter()->map(fn ($f) => substr((string) $f, 0, 10))->values(),
+        'productos' => $p->alcances->pluck('producto_id')->filter()->map(fn ($id) => (int) $id)->values(),
+        'categorias' => $p->alcances->pluck('categoria')->filter()->values(),
+    ];
+@endphp
+
+@section('content')
+    <header class="px-6 md:px-10 py-6 md:py-8 flex flex-col md:flex-row justify-between items-start md:items-end gap-6 md:gap-0">
+        <div>
+            <nav class="flex items-center space-x-2 text-xs text-on-surface-variant mb-2">
+                <span>Gestión</span>
+                <span class="material-symbols-outlined text-[14px]">chevron_right</span>
+                <span class="text-primary">Descuentos</span>
+            </nav>
+            <h2 class="text-4xl font-black tracking-tight text-white">Descuentos y Promociones</h2>
+            <p class="text-on-surface-variant mt-2">Porcentajes programados por día sobre el catálogo real. Hora de referencia:
+                <span class="text-primary font-semibold" id="descuentos-ahora">{{ $ahora->format('d/m/Y H:i') }} (America/Bogota)</span>.</p>
+        </div>
+        <button type="button" id="btn-nueva-promocion"
+            class="primary-gradient w-full md:w-auto px-6 py-3 md:px-8 md:py-4 rounded-xl text-on-primary font-bold shadow-lg shadow-primary/20 flex items-center justify-center space-x-2 transform transition-transform hover:scale-105 active:scale-95">
+            <span class="material-symbols-outlined">add</span>
+            <span>Nueva promoción</span>
+        </button>
+    </header>
+
+    @if(session('success'))
+        <div class="px-6 md:px-10 mb-4"><div class="p-3 rounded bg-emerald-700/10 text-emerald-300" role="status">{{ session('success') }}</div></div>
+    @endif
+    @if(session('error'))
+        <div class="px-6 md:px-10 mb-4"><div class="p-3 rounded bg-error/20 text-error" role="alert">{{ session('error') }}</div></div>
+    @endif
+    @if($errors->any())
+        <div class="px-6 md:px-10 mb-4"><div class="p-3 rounded bg-error/20 text-error" role="alert">{{ $errors->first() }}</div></div>
+    @endif
+
+    {{-- Vigentes ahora --}}
+    <section class="px-6 md:px-10 mb-8">
+        <div class="rounded-2xl bg-surface-container-low border border-white/5 p-5">
+            <h3 class="text-sm font-bold uppercase tracking-widest text-slate-400 mb-3 flex items-center gap-2">
+                <span class="material-symbols-outlined text-primary text-base">bolt</span> Vigentes ahora
+            </h3>
+            <div id="promociones-vigentes" class="flex flex-wrap gap-2">
+                @forelse($promociones->whereIn('id', $vigentesAhora) as $p)
+                    <span class="px-3 py-1.5 rounded-full bg-primary/15 text-primary text-sm font-bold" data-vigente="{{ $p->id }}">−{{ $pct($p) }}% {{ $p->nombre }}</span>
+                @empty
+                    <span class="text-slate-500 text-sm">Ninguna promoción aplica hoy.</span>
+                @endforelse
+            </div>
+            <p class="text-xs text-slate-500 mt-3">Si varias promociones coinciden sobre un producto se aplica solo la de mayor porcentaje (no se acumulan). El descuento unitario se trunca al peso entero.</p>
+        </div>
+    </section>
+
+    {{-- Consulta por día con vista previa de precios --}}
+    <section class="px-6 md:px-10 mb-8">
+        <div class="rounded-2xl bg-surface-container-low border border-white/5 p-5">
+            <form method="GET" action="{{ route('admin.descuentos') }}" class="flex flex-wrap items-end gap-3 mb-4">
+                <div>
+                    <label for="dia-consulta" class="block text-xs text-slate-400 font-bold uppercase tracking-widest mb-1">Consultar día</label>
+                    <input type="date" id="dia-consulta" name="dia" value="{{ $dia->toDateString() }}" class="bg-surface-container-highest border border-white/10 rounded-xl px-4 py-2 text-sm text-white">
+                </div>
+                <button type="submit" class="px-4 py-2 rounded-xl border border-white/10 text-sm font-bold hover:bg-white/5">Ver</button>
+                <span class="text-sm text-slate-400">{{ Promocion::DIAS_SEMANA[$dia->dayOfWeekIso] }} {{ $dia->format('d/m/Y') }}:
+                    <span id="dia-consulta-resumen">{{ count($delDia) }} promoción(es), {{ count($preciosDelDia) }} producto(s) con descuento</span></span>
+            </form>
+            @if($preciosDelDia)
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left text-sm" id="tabla-precios-dia">
+                        <thead><tr class="border-b border-white/10 text-slate-400 text-xs uppercase tracking-widest">
+                            <th class="py-2">Producto</th><th class="py-2">Promoción</th><th class="py-2 text-right">Precio</th><th class="py-2 text-right">Con descuento</th>
+                        </tr></thead>
+                        <tbody>
+                        @foreach($preciosDelDia as $fila)
+                            <tr class="border-b border-white/5" data-producto="{{ $fila['producto']->id }}">
+                                <td class="py-2 text-white font-bold">{{ $fila['producto']->nombre }} <span class="text-xs text-slate-500">{{ $fila['producto']->categoria }}</span></td>
+                                <td class="py-2 text-slate-300">−{{ PreciosPromocionales::porcentajeCorto($fila['precio']->porcentajeCentesimas) }}% {{ $fila['precio']->promocionNombre }}</td>
+                                <td class="py-2 text-right text-slate-500 line-through">{{ Dinero::formato($fila['precio']->originalCentavos) }}</td>
+                                <td class="py-2 text-right text-primary font-bold">{{ Dinero::formato($fila['precio']->finalCentavos()) }}</td>
+                            </tr>
+                        @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            @endif
+        </div>
+    </section>
+
+    {{-- Programación semanal --}}
+    <section class="px-6 md:px-10 mb-8">
+        <h3 class="text-sm font-bold uppercase tracking-widest text-slate-400 mb-3">Semana</h3>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3" id="agenda-semanal">
+            @foreach(Promocion::DIAS_SEMANA as $num => $nombreDia)
+                <div class="rounded-xl bg-surface-container-low border border-white/5 p-3 {{ $ahora->dayOfWeekIso === $num ? 'ring-1 ring-primary/50' : '' }}" data-dia-semana="{{ $num }}">
+                    <p class="text-xs font-black uppercase tracking-widest {{ $ahora->dayOfWeekIso === $num ? 'text-primary' : 'text-slate-400' }}">{{ $nombreDia }}</p>
+                    @foreach($promociones->where('modalidad', Promocion::SEMANAL)->filter(fn ($p) => $p->dias->contains('dia_semana', $num)) as $p)
+                        <p class="text-xs mt-2 {{ $p->activa ? 'text-white' : 'text-slate-600 line-through' }}">−{{ $pct($p) }}% {{ $p->nombre }}</p>
+                    @endforeach
+                </div>
+            @endforeach
+        </div>
+    </section>
+
+    {{-- Promociones configuradas --}}
+    <section class="px-6 md:px-10 mb-8">
+        <h3 class="text-sm font-bold uppercase tracking-widest text-slate-400 mb-3">Promociones configuradas</h3>
+        <div class="grid gap-4 lg:grid-cols-2" id="lista-promociones">
+            @forelse($promociones as $p)
+                <article class="rounded-2xl bg-surface-container-low border border-white/5 p-5 flex flex-col gap-3" data-promocion="{{ $p->id }}">
+                    <div class="flex items-start justify-between gap-3">
+                        <div>
+                            <p class="text-lg font-black text-white">{{ $p->nombre }}</p>
+                            <p class="text-3xl font-black text-primary">−{{ $pct($p) }}%</p>
+                        </div>
+                        <div class="flex flex-col items-end gap-1">
+                            @if(in_array($p->id, $vigentesAhora, true))
+                                <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-primary/20 text-primary" data-estado="vigente">Vigente ahora</span>
+                            @endif
+                            <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider {{ $p->activa ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-500/20 text-slate-400' }}" data-estado="{{ $p->activa ? 'activa' : 'inactiva' }}">{{ $p->activa ? 'Activa' : 'Inactiva' }}</span>
+                        </div>
+                    </div>
+                    <p class="text-sm text-slate-300"><span class="material-symbols-outlined text-sm align-middle">event</span> {{ $cuando($p) }}</p>
+                    <p class="text-sm text-slate-300"><span class="material-symbols-outlined text-sm align-middle">category</span> {{ $aQue($p) }}</p>
+                    <div class="flex flex-wrap gap-2 pt-2 border-t border-white/5">
+                        <button type="button" class="btn-editar-promocion px-3 py-1.5 rounded-lg border border-white/10 text-xs font-bold hover:bg-white/5"
+                            data-promocion-json="{{ json_encode($datosEdicion($p)) }}">Editar</button>
+                        <form method="POST" action="{{ route('admin.descuentos.estado', $p->id) }}">
+                            @csrf
+                            <input type="hidden" name="version" value="{{ $p->version }}">
+                            <input type="hidden" name="activa" value="{{ $p->activa ? 0 : 1 }}">
+                            <button type="submit" class="px-3 py-1.5 rounded-lg border border-white/10 text-xs font-bold hover:bg-white/5">{{ $p->activa ? 'Desactivar' : 'Activar' }}</button>
+                        </form>
+                        <form method="POST" action="{{ route('admin.descuentos.archivar', $p->id) }}" onsubmit="return confirm('¿Archivar la promoción {{ addslashes($p->nombre) }}? Dejará de aplicarse; las ventas registradas conservan su descuento.')">
+                            @csrf
+                            <input type="hidden" name="version" value="{{ $p->version }}">
+                            <button type="submit" class="px-3 py-1.5 rounded-lg border border-error/30 text-error text-xs font-bold hover:bg-error/10">Archivar</button>
+                        </form>
+                    </div>
+                </article>
+            @empty
+                <p class="text-slate-500">Aún no hay promociones. Crea la primera con «Nueva promoción».</p>
+            @endforelse
+        </div>
+    </section>
+
+    @if($archivadas->isNotEmpty())
+        <section class="px-6 md:px-10 mb-10">
+            <h3 class="text-sm font-bold uppercase tracking-widest text-slate-400 mb-3">Archivadas (historial)</h3>
+            <ul class="text-sm text-slate-500 space-y-1" id="lista-archivadas">
+                @foreach($archivadas as $p)
+                    <li>{{ $p->nombre }} (−{{ $pct($p) }}%) · archivada el {{ $p->archivado_at?->format('d/m/Y H:i') }}</li>
+                @endforeach
+            </ul>
+        </section>
+    @endif
+
+    <script type="application/json" id="descuentos-config">{!! json_encode([
+        'urlCrear' => route('admin.descuentos.store'),
+        'urlActualizar' => url('/admin/descuentos'),
+        'urlVistaPrevia' => route('admin.descuentos.vista_previa'),
+    ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) !!}</script>
+    @vite('resources/js/pages/descuentos.js')
+@endsection
+
+@push('modals')
+    <div id="modal-promocion" class="modal-content hidden bg-surface-container-low border border-white/10 p-6 md:p-8 rounded-2xl w-full max-w-3xl shadow-2xl transform scale-95 transition-transform duration-300 max-h-[90vh] overflow-y-auto">
+        <div class="flex justify-between items-center mb-6">
+            <h3 class="text-2xl font-black text-white" id="modal-promocion-titulo">Nueva promoción</h3>
+            <button type="button" onclick="closeModals()" class="text-outline hover:text-white"><span class="material-symbols-outlined">close</span></button>
+        </div>
+        <form id="form-promocion" method="POST" action="{{ route('admin.descuentos.store') }}" class="space-y-5">
+            @csrf
+            <input type="hidden" name="version" id="promo-version" value="">
+            <input type="hidden" name="id" id="promo-id" value="">
+            <div class="grid md:grid-cols-3 gap-4">
+                <div class="md:col-span-2">
+                    <label for="promo-nombre" class="block text-xs text-slate-400 font-bold uppercase tracking-widest mb-1">Nombre</label>
+                    <input type="text" id="promo-nombre" name="nombre" maxlength="120" required class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-2 text-white">
+                </div>
+                <div>
+                    <label for="promo-porcentaje" class="block text-xs text-slate-400 font-bold uppercase tracking-widest mb-1">Porcentaje (%)</label>
+                    <input type="text" inputmode="decimal" id="promo-porcentaje" name="porcentaje" required placeholder="5 o 12.5" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-2 text-white">
+                </div>
+            </div>
+
+            <fieldset>
+                <legend class="text-xs text-slate-400 font-bold uppercase tracking-widest mb-2">¿Cuándo aplica?</legend>
+                <div class="flex flex-wrap gap-4 mb-3">
+                    <label class="flex items-center gap-2"><input type="radio" name="modalidad" value="semanal" checked> Semanal recurrente</label>
+                    <label class="flex items-center gap-2"><input type="radio" name="modalidad" value="fechas"> Fechas específicas</label>
+                    <label class="flex items-center gap-2"><input type="radio" name="modalidad" value="mensual"> Mensual recurrente</label>
+                </div>
+                <div data-panel-modalidad="semanal" class="flex flex-wrap gap-3">
+                    @foreach(Promocion::DIAS_SEMANA as $num => $nombreDia)
+                        <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-highest text-sm"><input type="checkbox" name="dias_semana[]" value="{{ $num }}"> {{ $nombreDia }}</label>
+                    @endforeach
+                </div>
+                <div data-panel-modalidad="fechas" class="hidden">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <input type="date" id="promo-fecha-nueva" class="bg-surface-container-highest border border-white/10 rounded-xl px-3 py-2 text-sm text-white">
+                        <button type="button" id="promo-fecha-agregar" class="px-3 py-2 rounded-xl border border-white/10 text-sm font-bold">Agregar fecha</button>
+                    </div>
+                    <div id="promo-fechas" class="flex flex-wrap gap-2 mt-3"></div>
+                    <p class="text-xs text-slate-500 mt-2">Aplica solo en las fechas elegidas (día, mes y año); no se repite en años posteriores.</p>
+                </div>
+                <div data-panel-modalidad="mensual" class="hidden">
+                    <div class="grid grid-cols-7 sm:grid-cols-11 gap-2">
+                        @for($d = 1; $d <= 31; $d++)
+                            <label class="flex items-center gap-1 px-2 py-1 rounded bg-surface-container-highest text-xs"><input type="checkbox" name="dias_mes[]" value="{{ $d }}"> {{ $d }}</label>
+                        @endfor
+                    </div>
+                    <p class="text-xs text-slate-500 mt-2">Si un mes no tiene el día elegido (por ejemplo 31 de abril o 30 de febrero), ese mes no aplica.</p>
+                </div>
+            </fieldset>
+
+            <fieldset>
+                <legend class="text-xs text-slate-400 font-bold uppercase tracking-widest mb-2">¿A qué aplica?</legend>
+                <div class="flex flex-wrap gap-4 mb-3">
+                    <label class="flex items-center gap-2"><input type="radio" name="alcance" value="todos" checked> Todos los productos</label>
+                    <label class="flex items-center gap-2"><input type="radio" name="alcance" value="productos"> Productos específicos</label>
+                    <label class="flex items-center gap-2"><input type="radio" name="alcance" value="categorias"> Categorías completas</label>
+                </div>
+                <div data-panel-alcance="productos" class="hidden">
+                    <input type="text" id="promo-buscar-producto" placeholder="Buscar producto..." class="w-full mb-2 bg-surface-container-highest border border-white/10 rounded-xl px-4 py-2 text-sm text-white">
+                    <div class="max-h-48 overflow-y-auto grid sm:grid-cols-2 gap-1" id="promo-productos">
+                        @foreach($productos as $producto)
+                            <label class="flex items-center gap-2 text-sm px-2 py-1 rounded hover:bg-white/5" data-nombre="{{ mb_strtolower($producto->nombre) }}">
+                                <input type="checkbox" name="productos[]" value="{{ $producto->id }}">
+                                {{ $producto->nombre }} <span class="text-xs text-slate-500">{{ Dinero::formato(Dinero::desdeBaseDeDatos($producto->getRawOriginal('precio'))) }}</span>
+                            </label>
+                        @endforeach
+                    </div>
+                </div>
+                <div data-panel-alcance="categorias" class="hidden flex flex-wrap gap-3">
+                    @foreach($categorias as $categoria)
+                        <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-highest text-sm"><input type="checkbox" name="categorias[]" value="{{ $categoria }}"> {{ $categoria }}</label>
+                    @endforeach
+                    <p class="w-full text-xs text-slate-500">Los productos nuevos de estas categorías participan automáticamente.</p>
+                </div>
+            </fieldset>
+
+            <label class="flex items-center gap-2">
+                <input type="hidden" name="activa" value="0">
+                <input type="checkbox" name="activa" value="1" id="promo-activa" checked> Activa
+            </label>
+
+            <div id="promo-error" class="hidden p-3 rounded bg-error/20 text-error text-sm" role="alert"></div>
+            <div id="promo-vista-previa" class="hidden rounded-xl border border-white/10 p-3 text-sm max-h-56 overflow-y-auto"></div>
+
+            <div class="flex flex-wrap justify-end gap-3 border-t border-white/5 pt-4">
+                <button type="button" id="promo-btn-vista-previa" class="py-3 px-6 rounded-xl border border-white/10 font-bold">Vista previa de precios</button>
+                <button type="submit" class="py-3 px-6 rounded-xl bg-primary text-on-primary font-bold shadow-lg shadow-primary/20">Guardar</button>
+                <button type="button" onclick="closeModals()" class="py-3 px-6 rounded-xl border border-white/10">Cancelar</button>
+            </div>
+        </form>
+    </div>
+@endpush
