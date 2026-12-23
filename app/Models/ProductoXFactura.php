@@ -13,6 +13,8 @@ class ProductoXFactura extends Model
 
     protected $fillable = [
         'producto_id', 'factura_id', 'cantidad', 'precio_unitario', 'descripcion',
+        // Instantánea comercial de la línea (etapa 05.3.1); NULL en ventas anteriores
+        'precio_original', 'promocion_id', 'promocion_nombre', 'descuento_porcentaje', 'descuento_unitario',
     ];
 
     public function factura()
