@@ -2,54 +2,81 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Support\Cocina\PedidosCocina;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
-use Illuminate\Support\Facades\Storage;
 
+/**
+ * API de cocina sobre los pedidos reales de MySQL (mismo servicio que la pantalla
+ * web /admin/cocina). Ya no usa kitchen_orders.json ni genera pedidos de ejemplo.
+ *
+ * Contrato (etapa 05.3; ver docs/api-cocina.md):
+ *
+ * GET  /api/kitchen/orders
+ *      { orders: [ { id, factura_id, numero_orden, mesa:{id,nombre}, table,
+ *        created_at, status, estatus, version, items:[ { item_id, producto_id,
+ *        nombre, cantidad, estatus, es_petaco, componentes:[{id, producto_id,
+ *        nombre, cantidad_por_petaco, total}], agregado_at, agregado_despues,
+ *        name, qty } ] } ] }
+ *      Sin precios, totales ni pagos.
+ *
+ * POST /api/kitchen/orders/{id}/status   {id} = ID de FACTURA (pedido completo)
+ *      { status: "en preparacion"|"entregado", version: "<version del GET>" }
+ *      Avanza todos los ítems del pedido que estén en un estado anterior; nunca
+ *      retrocede ninguno. La versión es obligatoria: si el pedido cambió, 409.
+ *
+ * POST /api/kitchen/items/{id}/status    {id} = ID de ÍTEM (productosxfactura)
+ *      { status|estatus: "pendiente"|"en preparacion"|"entregado",
+ *        cantidad_esperada?: int }
+ */
 class KitchenController extends Controller
 {
-    protected $storagePath = 'kitchen_orders.json';
-
-    // Return list of orders for the kitchen
     public function index(Request $request)
     {
-        if (!Storage::exists($this->storagePath)) {
-            // seed with sample orders
-            $sample = [
-                ['id' => 1, 'table' => 'M-01', 'items' => [['name'=>'Hamburguesa','qty'=>2], ['name'=>'Papas fritas','qty'=>1]], 'status' => 'pending', 'created_at' => now()->toDateTimeString()],
-                ['id' => 2, 'table' => 'M-03', 'items' => [['name'=>'Ensalada','qty'=>1]], 'status' => 'pending', 'created_at' => now()->subMinutes(5)->toDateTimeString()],
-            ];
-            Storage::put($this->storagePath, json_encode($sample));
-        }
+        $pedidos = PedidosCocina::pedidos()->map(fn ($f) => PedidosCocina::presentar($f))->values();
 
-        $raw = Storage::get($this->storagePath);
-        $orders = json_decode($raw, true) ?: [];
-
-        return response()->json(['orders' => $orders]);
+        return response()->json(['orders' => $pedidos]);
     }
 
-    // Update status for an order (e.g., preparing, ready)
+    /** Estado de un pedido COMPLETO: {id} es el ID de la factura, nunca el de un ítem. */
     public function updateStatus(Request $request, $id)
     {
-        $status = $request->input('status');
-        if (!$status) return response()->json(['message' => 'status required'], 400);
+        $request->validate([
+            'status' => 'required_without:estatus|nullable|string|max:40',
+            'estatus' => 'required_without:status|nullable|string|max:40',
+            'version' => 'required|string|max:64',
+        ], [
+            'version.required' => 'Falta la versión del pedido (campo "version" de GET /api/kitchen/orders). Sin ella no se puede saber si el pedido cambió.',
+        ]);
+        $estado = PedidosCocina::estadoPedido($request->input('status', $request->input('estatus')), 'status');
 
-        $raw = Storage::exists($this->storagePath) ? Storage::get($this->storagePath) : '[]';
-        $orders = json_decode($raw, true) ?: [];
-        $found = false;
-        foreach ($orders as &$o) {
-            if (strval($o['id']) == strval($id)) {
-                $o['status'] = $status;
-                $o['updated_at'] = now()->toDateTimeString();
-                $found = true;
-                break;
-            }
-        }
-        if (!$found) {
-            return response()->json(['message' => 'order not found'], 404);
-        }
+        $resultado = PedidosCocina::cambiarEstadoPedido((int) $id, $estado, (string) $request->input('version'));
 
-        Storage::put($this->storagePath, json_encode($orders));
-        return response()->json(['orders' => $orders]);
+        return response()->json([
+            'success' => true,
+            'cambios' => $resultado['cambios'],
+            'order' => PedidosCocina::pedido($resultado['factura_id']),
+        ]);
+    }
+
+    /** Estado de UN ítem: {id} es el ID de productosxfactura. */
+    public function updateItemStatus(Request $request, $id)
+    {
+        $request->validate([
+            'status' => 'required_without:estatus|nullable|string|max:40',
+            'estatus' => 'required_without:status|nullable|string|max:40',
+            'cantidad_esperada' => 'nullable|integer|min:0|max:1000000',
+        ]);
+        $estado = PedidosCocina::estadoPedido($request->input('status', $request->input('estatus')), 'status');
+
+        $resultado = PedidosCocina::cambiarEstadoItem((int) $id, $estado,
+            $request->filled('cantidad_esperada') ? (int) $request->input('cantidad_esperada') : null);
+
+        return response()->json([
+            'success' => true,
+            'cambio' => $resultado['cambio'],
+            'estatus' => $resultado['estatus'],
+            'order' => PedidosCocina::pedido($resultado['factura_id']),
+        ]);
     }
 }

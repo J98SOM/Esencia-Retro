@@ -2,113 +2,163 @@
 
 namespace App\Observers;
 
-use App\Models\ProductoXFactura;
+use App\Models\PetacoProducto;
 use App\Models\Producto;
-use App\Models\Inventario;
-use Illuminate\Support\Facades\Log;
+use App\Models\ProductoXFactura;
+use App\Support\Inventario\Existencias;
+use App\Support\Inventario\Trazabilidad;
+use Illuminate\Support\Facades\DB;
 
+/**
+ * Inventario de los ítems de factura (ver App\Support\Inventario\Existencias).
+ *
+ * - Producto normal: crear descuenta, aumentar cantidad descuenta la
+ *   diferencia, disminuir devuelve la parte proporcional de lo descontado y
+ *   eliminar devuelve todo lo descontado por el ítem (según el libro).
+ * - Petaco: el ítem no descuenta por sí mismo (estado "por_componentes");
+ *   descuentan sus bebidas (PetacoProductoObserver). Cambiar la cantidad de
+ *   petacos ajusta cada bebida en proporción; eliminar el ítem elimina (y
+ *   devuelve) sus bebidas. Un ítem se trata como petaco si tiene bebidas
+ *   registradas, aunque el producto haya cambiado de categoría.
+ * - Estado de trazabilidad (ver Trazabilidad): al crear, "completa" si
+ *   descontó y "sin_descuento" si no (sin insumo, factor 0 o concepto sin
+ *   producto); se recalcula con cada cambio de cantidad.
+ * - Unidades sin trazabilidad: nunca se devuelven; al retirarlas se registra
+ *   una conciliación pendiente.
+ *
+ * Si no hay existencias suficientes se lanza una excepción y la transacción de
+ * la operación se revierte por completo.
+ */
 class ProductoXFacturaObserver
 {
-    /**
-     * Handle the ProductoXFactura "created" event.
-     */
+    /** Ítems eliminados que eran petacos (decidido antes de borrar sus bebidas). */
+    private static array $petacosEliminados = [];
+
     public function created(ProductoXFactura $item): void
     {
-        $producto = $item->producto_id ? Producto::find($item->producto_id) : null;
-        // Si no es un petaco, se descuenta el stock regular del producto
-        if (!$producto || !$producto->esPetaco()) {
-            $this->applyInventoryChange($item, (float)$item->cantidad, false, 'Created');
-        }
-    }
+        if ($this->esPetaco($item)) {
+            $this->guardarEstado($item, Trazabilidad::POR_COMPONENTES, 'El petaco descuenta inventario mediante sus bebidas');
 
-    /**
-     * Handle the ProductoXFactura "updated" event.
-     */
-    public function updated(ProductoXFactura $item): void
-    {
-        if ($item->isDirty('cantidad')) {
-            $diff = (float)$item->cantidad - (float)$item->getOriginal('cantidad');
-            
-            $producto = $item->producto_id ? Producto::find($item->producto_id) : null;
-            $isPetaco = $producto && $producto->esPetaco();
-
-            if ($isPetaco) {
-                // Ajustar cada componente del petaco proporcionalmente al cambio de cantidad
-                $petacoItems = \App\Models\PetacoProducto::where('productosxfactura_id', $item->id)->get();
-                foreach ($petacoItems as $petacoItem) {
-                    $units = (float)$petacoItem->cantidad * abs($diff);
-                    if ($diff > 0) {
-                        $this->updateSingleProductStock($petacoItem->producto_id, $units, false, 'Petaco Cantidad Aumentada');
-                    } elseif ($diff < 0) {
-                        $this->updateSingleProductStock($petacoItem->producto_id, $units, true, 'Petaco Cantidad Disminuida');
-                    }
-                }
-            } else {
-                if ($diff > 0) {
-                    $this->applyInventoryChange($item, $diff, false, 'Updated (Increased)');
-                } elseif ($diff < 0) {
-                    $this->applyInventoryChange($item, abs($diff), true, 'Updated (Decreased)');
-                }
-            }
-        }
-    }
-
-    /**
-     * Handle the ProductoXFactura "deleting" event.
-     */
-    public function deleting(ProductoXFactura $item): void
-    {
-        // Al eliminar el ítem de factura, si es petaco eliminamos sus petaco_productos para que su observer devuelva el inventario
-        $producto = $item->producto_id ? Producto::find($item->producto_id) : null;
-        if ($producto && $producto->esPetaco()) {
-            $items = \App\Models\PetacoProducto::where('productosxfactura_id', $item->id)->get();
-            foreach ($items as $petacoItem) {
-                $petacoItem->delete();
-            }
-        }
-    }
-
-    /**
-     * Handle the ProductoXFactura "deleted" event.
-     */
-    public function deleted(ProductoXFactura $item): void
-    {
-        $producto = $item->producto_id ? Producto::find($item->producto_id) : null;
-        if (!$producto || !$producto->esPetaco()) {
-            $this->applyInventoryChange($item, (float)$item->cantidad, true, 'Deleted');
-        }
-    }
-
-    /**
-     * Aplica el descuento o reposición de stock en inventario para productos individuales.
-     */
-    protected function applyInventoryChange(ProductoXFactura $item, float $cantidadFactor, bool $isRestore, string $actionContext): void
-    {
-        if ($cantidadFactor <= 0 || !$item->producto_id) {
             return;
         }
 
-        $this->updateSingleProductStock($item->producto_id, $cantidadFactor, $isRestore, $actionContext);
+        $descontado = Existencias::descontar($item->producto_id, $this->cantidad($item->cantidad), $this->referencia($item), 'Ítem agregado');
+        if ($descontado > 0) {
+            $this->guardarEstado($item, Trazabilidad::COMPLETA, null);
+        } else {
+            $this->guardarEstado($item, Trazabilidad::SIN_DESCUENTO, $item->producto_id
+                ? 'El producto no tenía insumo activo con descuento al registrarse'
+                : 'Concepto sin producto asociado (registrado sin producto)');
+        }
     }
 
-    /**
-     * Actualiza el stock de los insumos asociados a un producto_id específico.
-     */
-    public function updateSingleProductStock(int $productoId, float $cantidad, bool $isRestore, string $context): void
+    public function updated(ProductoXFactura $item): void
     {
-        $inventarios = Inventario::where('producto_id', $productoId)->get();
-        foreach ($inventarios as $inv) {
-            if ($inv->descuento_inventario > 0) {
-                $unitsToAdjust = $cantidad * (float)$inv->descuento_inventario;
-                if ($isRestore) {
-                    $inv->stock_inicial = (float)$inv->stock_inicial + $unitsToAdjust;
-                    Log::info("Inventario devuelto [{$context}]: {$inv->nombre} +{$unitsToAdjust}");
+        if (! $item->wasChanged('cantidad')) {
+            return;
+        }
+
+        $antes = $this->cantidad($item->getOriginal('cantidad'));
+        $ahora = $this->cantidad($item->cantidad);
+        $diferencia = bcsub($ahora, $antes, 2);
+        if (bccomp($diferencia, '0', 2) === 0) {
+            return;
+        }
+
+        if ($this->esPetaco($item)) {
+            foreach (PetacoProducto::where('productosxfactura_id', $item->id)->orderBy('id')->get() as $bebida) {
+                $porPetaco = (string) $bebida->cantidad;
+                $estado = PetacoProductoObserver::estado($bebida);
+                $referencia = PetacoProductoObserver::referencia($bebida, $item);
+                if (bccomp($diferencia, '0', 2) > 0) {
+                    Existencias::descontar($bebida->producto_id, bcmul($porPetaco, $diferencia, 2), $referencia, 'Petacos aumentados');
+                    $restante = PetacoProductoObserver::sinTraza($bebida);
                 } else {
-                    $inv->stock_inicial = max(0, (float)$inv->stock_inicial - $unitsToAdjust);
-                    Log::info("Inventario descontado [{$context}]: {$inv->nombre} -{$unitsToAdjust}");
+                    $restante = Existencias::devolver($bebida->producto_id, bcmul($porPetaco, bcmul($diferencia, '-1', 2), 2), bcmul($porPetaco, $antes, 2),
+                        PetacoProductoObserver::sinTraza($bebida), $referencia, 'Petacos disminuidos', $estado);
                 }
-                $inv->save();
+                PetacoProductoObserver::actualizarTrazabilidad($bebida, $estado, $restante, $item);
+            }
+
+            return;
+        }
+
+        $estado = $this->estado($item);
+        if (bccomp($diferencia, '0', 2) > 0) {
+            Existencias::descontar($item->producto_id, $diferencia, $this->referencia($item), 'Cantidad aumentada');
+            $restante = $this->sinTrazaGuardado($item);
+        } else {
+            $restante = Existencias::devolver($item->producto_id, bcmul($diferencia, '-1', 2), $antes, $this->sinTrazaGuardado($item), $this->referencia($item), 'Cantidad disminuida', $estado);
+        }
+        DB::table('productosxfactura')->where('id', $item->id)->update([
+            'cantidad_sin_trazabilidad' => $restante,
+            'estado_trazabilidad' => Trazabilidad::trasCambio($estado, $restante, Existencias::netoReferencia($this->referencia($item))),
+        ]);
+    }
+
+    public function deleting(ProductoXFactura $item): void
+    {
+        // Las bebidas del petaco se eliminan una a una para que su observer devuelva el inventario
+        if ($this->esPetaco($item)) {
+            self::$petacosEliminados[spl_object_id($item)] = true;
+            foreach (PetacoProducto::where('productosxfactura_id', $item->id)->orderBy('id')->get() as $bebida) {
+                $bebida->delete();
             }
         }
+    }
+
+    public function deleted(ProductoXFactura $item): void
+    {
+        if (isset(self::$petacosEliminados[spl_object_id($item)])) {
+            unset(self::$petacosEliminados[spl_object_id($item)]);
+
+            return;
+        }
+
+        $cantidad = $this->cantidad($item->cantidad);
+        Existencias::devolver($item->producto_id, $cantidad, $cantidad, $this->sinTraza($item), $this->referencia($item), 'Ítem retirado',
+            $item->getRawOriginal('estado_trazabilidad'));
+    }
+
+    private function esPetaco(ProductoXFactura $item): bool
+    {
+        if ($item->exists && PetacoProducto::where('productosxfactura_id', $item->id)->exists()) {
+            return true;
+        }
+        $producto = $item->producto_id ? Producto::find($item->producto_id) : null;
+
+        return $producto !== null && $producto->esPetaco();
+    }
+
+    private function guardarEstado(ProductoXFactura $item, string $estado, ?string $detalle): void
+    {
+        DB::table('productosxfactura')->where('id', $item->id)->update(['estado_trazabilidad' => $estado, 'detalle_trazabilidad' => $detalle]);
+    }
+
+    /** Estado guardado (leído de la base: el modelo recién creado no lo tiene). */
+    private function estado(ProductoXFactura $item): ?string
+    {
+        return DB::table('productosxfactura')->where('id', $item->id)->value('estado_trazabilidad');
+    }
+
+    /** Unidades sin trazabilidad guardadas (la fila está bloqueada por el UPDATE en curso). */
+    private function sinTrazaGuardado(ProductoXFactura $item): string
+    {
+        return bcadd((string) (DB::table('productosxfactura')->where('id', $item->id)->value('cantidad_sin_trazabilidad') ?? '0'), '0', 2);
+    }
+
+    private function sinTraza(ProductoXFactura $item): string
+    {
+        return bcadd((string) ($item->getRawOriginal('cantidad_sin_trazabilidad') ?? '0'), '0', 2);
+    }
+
+    private function cantidad(mixed $valor): string
+    {
+        return bcadd((string) ($valor ?? '0'), '0', 2);
+    }
+
+    private function referencia(ProductoXFactura $item): array
+    {
+        return ['productosxfactura_id' => $item->id, 'factura_id' => $item->factura_id];
     }
 }

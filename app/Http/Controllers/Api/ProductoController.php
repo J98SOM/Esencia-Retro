@@ -4,6 +4,9 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Producto;
+use App\Support\Catalogo\Catalogo;
+use App\Support\Catalogo\ValidacionProducto;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 
@@ -13,9 +16,9 @@ class ProductoController extends Controller
     {
         $q = trim((string) ($request->query('q') ?? $request->query('search') ?? ''));
         if ($q) {
-            $query = Producto::query();
+            $query = $this->catalogo($request);
             if (is_numeric($q)) {
-                $query->where('id', $q)->orWhere('nombre', 'like', "%{$q}%");
+                $query->where(fn ($w) => $w->where('id', $q)->orWhere('nombre', 'like', "%{$q}%"));
             } else {
                 $query->where('nombre', 'like', "%{$q}%");
             }
@@ -24,17 +27,15 @@ class ProductoController extends Controller
             return response()->json($results);
         }
 
-        return response()->json(Producto::select('id', 'nombre', 'categoria', 'precio', 'imagen_url')->get());
+        return response()->json($this->catalogo($request)->select('id', 'nombre', 'categoria', 'precio', 'imagen_url', 'archivado_at')->get());
     }
 
     public function store(Request $request)
     {
-        $data = $request->validate([
-            'nombre' => 'required|string|max:255',
-            'categoria' => 'required|string|max:255',
-            'precio' => 'required|numeric',
+        $data = $request->validate(ValidacionProducto::reglas() + [
             'imagen' => 'nullable|file|image|max:5120',
         ]);
+        $data['precio'] = ValidacionProducto::precio($data['precio']);
 
         try {
             if ($request->hasFile('imagen')) {
@@ -71,12 +72,11 @@ class ProductoController extends Controller
 
     public function update(Request $request, Producto $producto)
     {
-        $data = $request->validate([
-            'nombre' => 'required|string|max:255',
-            'categoria' => 'required|string|max:255',
-            'precio' => 'required|numeric',
+        $data = $request->validate(ValidacionProducto::reglas() + [
             'imagen' => 'nullable|file|image|max:5120',
         ]);
+        $data['precio'] = ValidacionProducto::precio($data['precio']);
+        ValidacionProducto::verificarCambioCategoria($producto, $data['categoria']);
 
         try {
             if ($request->hasFile('imagen')) {
@@ -112,16 +112,30 @@ class ProductoController extends Controller
 
     public function destroy(Producto $producto)
     {
+        // Con historial se archiva (las facturas anteriores lo conservan); sin historial se elimina
+        $resultado = Catalogo::eliminarProducto($producto->id);
         try {
-            $this->deleteStoredImage($producto);
-            $producto->delete();
+            if ($resultado === Catalogo::ELIMINADO) {
+                $this->deleteStoredImage($producto);
+            }
 
-            return response()->json(['message' => 'Producto eliminado']);
+            return response()->json(['message' => Catalogo::mensaje($resultado, 'producto'), 'resultado' => $resultado]);
         } catch (\Exception $e) {
             Log::error('Producto destroy error: '.$e->getMessage());
 
             return response()->json(['message' => 'Error al eliminar producto'], 500);
         }
+    }
+
+    /**
+     * Productos disponibles para vender. Los archivados solo se listan para la
+     * administración con ?incluir_archivados=1.
+     */
+    private function catalogo(Request $request)
+    {
+        return $request->boolean('incluir_archivados') && Gate::allows('productos.administrar')
+            ? Producto::query()
+            : Producto::activos();
     }
 
     protected function uploadToCloudinary($file)

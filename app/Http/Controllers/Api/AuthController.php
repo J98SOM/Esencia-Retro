@@ -4,12 +4,12 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\LoginRequest;
-use App\Http\Requests\Auth\RegisterRequest;
 use App\Http\Requests\Auth\StoreUserRequest;
 use App\Http\Requests\Auth\UpdateUserRequest;
 use App\Http\Resources\UserResource;
-use App\Models\Role;
 use App\Models\User;
+use App\Support\ProteccionAdministradores;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -17,26 +17,8 @@ use Illuminate\Support\Facades\Hash;
 
 class AuthController extends Controller
 {
-    /**
-     * Register a new user
-     */
-    public function register(RegisterRequest $request): JsonResponse
-    {
-        $userRole = Role::where('name', 'user')->first();
-
-        $user = User::create([
-            'name' => $request->validated('name'),
-            'email' => $request->validated('email'),
-            'password' => $request->validated('password'),
-            'role_id' => $userRole?->id,
-        ]);
-
-        return response()->json([
-            'message' => 'User registered successfully',
-            'user' => new UserResource($user),
-            'token' => $user->createToken('auth_token')->plainTextToken,
-        ], 201);
-    }
+    // El registro público (register) se eliminó: no tenía consumidores y permitía
+    // crear cuentas sin autorización. Las cuentas se crean con store() (solo admin).
 
     /**
      * Login user
@@ -52,6 +34,15 @@ class AuthController extends Controller
         }
 
         $user = User::where('email', $credentials['email'])->first();
+
+        // Denegación por defecto: sin rol reconocido no se emite token
+        if ($user->rolNormalizado() === null) {
+            Auth::guard('web')->logout();
+
+            return response()->json([
+                'message' => 'Tu usuario no tiene un rol autorizado. Contacta al administrador.',
+            ], 403);
+        }
 
         return response()->json([
             'message' => 'Login successful',
@@ -158,7 +149,18 @@ class AuthController extends Controller
             $data['password'] = Hash::make($data['password']);
         }
 
-        $user->update($data);
+        $bloqueado = DB::transaction(function () use ($user, $data) {
+            if (array_key_exists('role_id', $data) && ProteccionAdministradores::bloqueaCambioDeRol($user, $data['role_id'])) {
+                return true;
+            }
+            $user->update($data);
+
+            return false;
+        });
+
+        if ($bloqueado) {
+            return response()->json(['message' => ProteccionAdministradores::MENSAJE], 422);
+        }
 
         return response()->json([
             'message' => 'User updated successfully',
@@ -171,7 +173,18 @@ class AuthController extends Controller
      */
     public function destroy(User $user): JsonResponse
     {
-        $user->delete();
+        $bloqueado = DB::transaction(function () use ($user) {
+            if (ProteccionAdministradores::bloqueaEliminacion($user)) {
+                return true;
+            }
+            $user->delete();
+
+            return false;
+        });
+
+        if ($bloqueado) {
+            return response()->json(['message' => ProteccionAdministradores::MENSAJE], 422);
+        }
 
         return response()->json([
             'message' => 'User deleted successfully',

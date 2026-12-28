@@ -23,8 +23,10 @@ class LoginRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'email' => ['required', 'email'],
-            'password' => ['required', 'string'],
+            // Tipo y longitud antes del formato (bail): la validación RFC solo se
+            // ejecuta sobre texto de longitud razonable.
+            'email' => ['bail', 'required', 'string', 'max:255', 'email'],
+            'password' => ['bail', 'required', 'string'],
         ];
     }
 }

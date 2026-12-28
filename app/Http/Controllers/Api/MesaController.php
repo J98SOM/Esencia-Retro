@@ -6,16 +6,17 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\MesaRequest;
 use App\Models\Mesa;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Gate;
 
 class MesaController extends Controller
 {
     public function index(): JsonResponse
     {
-        $query = Mesa::with(['latestFactura'])
+        $query = Mesa::activos()->with(['latestFactura'])
             ->orderByRaw('LENGTH(nombre) ASC')
             ->orderBy('nombre', 'ASC');
             
-        if (!auth()->check() || !auth()->user()->rol || auth()->user()->rol->name !== 'admin') {
+        if (! Gate::allows('mesas.administrativas')) {
             $query->where('es_admin', false);
         }
         
@@ -32,6 +33,11 @@ class MesaController extends Controller
 
     public function show(Mesa $mesa): JsonResponse
     {
+        // Las mesas administrativas no existen para quien no tiene permiso sobre ellas
+        if ($mesa->es_admin && ! Gate::allows('mesas.administrativas')) {
+            return response()->json(['message' => 'Mesa no encontrada'], 404);
+        }
+
         return response()->json($mesa);
     }
 
@@ -42,10 +48,13 @@ class MesaController extends Controller
         return response()->json($mesa);
     }
 
+    /** Con pedido pendiente: 409. Con historial: se archiva. Sin historial: se elimina (204). */
     public function destroy(Mesa $mesa): JsonResponse
     {
-        $mesa->delete();
+        $resultado = \App\Support\Catalogo\Catalogo::eliminarMesa($mesa->id);
 
-        return response()->json(null, 204);
+        return $resultado === \App\Support\Catalogo\Catalogo::ELIMINADO
+            ? response()->json(null, 204)
+            : response()->json(['resultado' => $resultado, 'message' => \App\Support\Catalogo\Catalogo::mensaje($resultado, 'mesa', true)]);
     }
 }

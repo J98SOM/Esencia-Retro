@@ -1,136 +1,192 @@
-@php $isPartial = request()->query('partial'); @endphp
-
-@unless($isPartial)
-    <!doctype html>
-    <html lang="es">
-    <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>Factura - Imprimir</title>
-        @vite('resources/css/pages/alquiler.css')
-        <style>
-            /* Pequeños ajustes específicos para la plantilla de impresión */
-            body { background: #fff; padding: 10mm; }
-            .print-container { max-width: 190mm; margin: 0 auto; }
-            .meta { font-size: 9pt; color: #555; }
-            .company-name { font-weight: 900; font-size: 12pt; color: #111827; }
-            .right-col { text-align: right; }
-            table.items { width: 100%; border-collapse: collapse; margin-top: 8pt; }
-            table.items th, table.items td { padding: 6px 8px; font-size: 9pt; }
-            table.items th { border-bottom: 1px solid #ddd; }
-            .totals { margin-top: 8pt; }
-            .small-muted { color: #777; font-size: 8pt; }
-            .total-value { font-weight:900; font-size:14pt; color:#c8a84b; }
-            .label-muted { font-size:8pt; color:#666; }
-        </style>
-    </head>
-    <body>
-    <div class="print-container">
-@else
-    <div class="print-container">
-@endunless
-    <div style="display:grid;grid-template-columns:1fr 220px;gap:8px;align-items:start;border-bottom:1px solid #ddd;padding-bottom:6px;margin-bottom:6px;">
-        <div style="display:flex;gap:8px;align-items:center;">
-            <div style="width:56px;height:56px;border:1px solid #ddd;display:flex;align-items:center;justify-content:center;overflow:hidden;background:transparent;">
-                <img src="{{ asset('img/logo.png') }}" alt="logo" style="max-width:100%;max-height:100%;object-fit:contain;">
-            </div>
-            <div>
-                <div class="company-name">{{ $invoice['company']['name'] ?? 'ESENCIA RETRO' }}</div>
-                <div class="meta">NIT: {{ $invoice['company']['nit'] ?? '1,007,450,540' }}</div>
-                <div class="meta">Tel: {{ $invoice['company']['tel'] ?? '3162218491' }}</div>
-                <div class="meta">Ciudad: {{ $invoice['company']['city'] ?? 'Bogotá' }}</div>
-                <div class="meta">Correo: {{ $invoice['company']['email'] ?? 'esenciaretro10@gmail.com' }}</div>
-            </div>
+{{--
+    Factura de alquiler guardada: misma plantilla para la pantalla de impresión
+    (modo html) y el PDF (modo pdf, DomPDF). Solo estilos en línea compatibles
+    con DomPDF (tablas, sin flex/grid), sin Vite ni recursos externos. Todos los
+    valores llegan calculados desde el servidor (App\Support\Alquiler\DocumentoAlquiler).
+--}}
+@php
+    $logo = $modo === 'pdf' ? \App\Support\Alquiler\DocumentoAlquiler::logoDataUri() : asset('img/logo.png');
+    $colorEstado = match ($doc['estado']) {
+        'pagado', 'historico_pagado' => '#166534',
+        'parcial' => '#92400e',
+        default => '#991b1b',
+    };
+    $fondoEstado = match ($doc['estado']) {
+        'pagado', 'historico_pagado' => '#dcfce7',
+        'parcial' => '#fef3c7',
+        default => '#fee2e2',
+    };
+@endphp
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <title>Alquiler {{ $doc['numero'] }} - Esencia Retro</title>
+    <style>
+        @page { margin: 14mm 12mm; }
+        body { font-family: "DejaVu Sans", Arial, sans-serif; font-size: 9pt; color: #111827; margin: 0; background: #fff; }
+        .hoja { max-width: 186mm; margin: 0 auto; }
+        table { border-collapse: collapse; width: 100%; }
+        td, th { vertical-align: top; }
+        .empresa { font-size: 13pt; font-weight: bold; letter-spacing: 0.5pt; }
+        .meta { font-size: 8pt; color: #4b5563; }
+        .titulo { font-size: 13pt; font-weight: bold; color: #8a6d1f; letter-spacing: 1pt; text-align: right; }
+        .etiqueta { font-size: 7pt; color: #6b7280; text-transform: uppercase; letter-spacing: 0.5pt; }
+        .caja { border: 1px solid #d1d5db; padding: 6pt 8pt; }
+        .items th { background: #f3f4f6; font-size: 8pt; text-transform: uppercase; color: #374151; padding: 5pt 6pt; border-bottom: 1px solid #d1d5db; text-align: left; }
+        .items td { padding: 5pt 6pt; border-bottom: 1px solid #e5e7eb; }
+        .der { text-align: right; }
+        .centro { text-align: center; }
+        .totales td { padding: 3pt 6pt; }
+        .total-final { font-size: 12pt; font-weight: bold; }
+        .estado { padding: 6pt 8pt; font-weight: bold; font-size: 9pt; }
+        .aviso { border: 1px solid #f59e0b; background: #fffbeb; color: #78350f; padding: 6pt 8pt; font-size: 8pt; }
+        .pagos th { font-size: 7.5pt; text-transform: uppercase; color: #374151; padding: 4pt 5pt; border-bottom: 1px solid #d1d5db; text-align: left; }
+        .pagos td { font-size: 8pt; padding: 4pt 5pt; border-bottom: 1px solid #f3f4f6; }
+        .pie { font-size: 7pt; color: #6b7280; margin-top: 10pt; text-align: center; }
+        @media print { .no-print { display: none; } body { padding: 0; } }
+        @media screen { body { padding: 12mm; background: #f3f4f6; } .hoja { background: #fff; padding: 10mm; box-shadow: 0 1px 6px rgba(0,0,0,.15); } }
+    </style>
+</head>
+<body>
+<div class="hoja">
+    @if($modo === 'html')
+        <div class="no-print" style="text-align:right;margin-bottom:8pt;">
+            <button type="button" onclick="window.print()" style="padding:6px 14px;cursor:pointer;">Imprimir</button>
+            <a href="{{ route('admin.alquiler.pdf', $doc['id']) }}" style="margin-left:8px;">Descargar PDF</a>
         </div>
+    @endif
 
-        <div class="right-col">
-            <div style="font-weight:900;color:#c8a84b;letter-spacing:0.06em;">FACTURA DE VENTA</div>
-            <div class="meta" style="margin-top:6px;text-align:right;">No. <strong>{{ $invoice['no'] ?? '-' }}</strong></div>
-            <div class="meta" style="text-align:right;">Fecha: <strong>{{ $invoice['fecha'] ?? '-' }}</strong></div>
-            
-            <div class="meta" style="text-align:right; margin-top:6px;">Orden de compra: <strong>{{ $invoice['orden_compra'] ?? '—' }}</strong></div>
-        </div>
+    {{-- Encabezado --}}
+    <table>
+        <tr>
+            <td style="width:70pt;">
+                @if($logo)
+                    <img src="{{ $logo }}" alt="Esencia Retro" style="width:62pt;height:auto;">
+                @endif
+            </td>
+            <td style="padding-left:8pt;">
+                <div class="empresa">{{ $doc['empresa']['nombre'] }}</div>
+                <div class="meta">NIT: {{ $doc['empresa']['nit'] }}</div>
+                <div class="meta">Tel: {{ $doc['empresa']['telefono'] }}</div>
+                <div class="meta">Ciudad: {{ $doc['empresa']['ciudad'] }}</div>
+                <div class="meta">Correo: {{ $doc['empresa']['correo'] }}</div>
+            </td>
+            <td style="width:170pt;">
+                <div class="titulo">FACTURA DE VENTA</div>
+                <div class="meta der" style="margin-top:4pt;">Alquiler / evento</div>
+                <table style="margin-top:6pt;">
+                    <tr><td class="etiqueta der">No.</td><td class="der" style="font-weight:bold;font-size:11pt;">{{ $doc['numero'] }}</td></tr>
+                    <tr><td class="etiqueta der">Fecha</td><td class="der">{{ $doc['fecha'] }}</td></tr>
+                    <tr><td class="etiqueta der">Orden de compra</td><td class="der">{{ $doc['orden_compra'] ?: '—' }}</td></tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+
+    {{-- Estado --}}
+    <div class="estado" style="margin-top:8pt;color:{{ $colorEstado }};background:{{ $fondoEstado }};">
+        Estado: {{ $doc['estado_etiqueta'] }} — {{ $doc['leyenda'] }}
     </div>
+    @if($doc['aviso'])
+        <div class="aviso" style="margin-top:4pt;">{{ $doc['aviso'] }}</div>
+    @endif
 
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px;">
-        <div>
-            <div class="small-muted">SEÑORES</div>
-            <div style="font-weight:700">{{ $invoice['cliente']['nombre'] ?? '—' }}</div>
-            <div class="small-muted">NIT</div>
-            <div>{{ $invoice['cliente']['nit'] ?? '—' }}</div>
-            <div class="small-muted">DIRECCIÓN</div>
-            <div>{{ $invoice['cliente']['direccion'] ?? '—' }}</div>
-        </div>
-        <div>
-            <div class="small-muted">TELÉFONO</div>
-            <div>{{ $invoice['cliente']['telefono'] ?? '—' }}</div>
-            <div class="small-muted">CIUDAD</div>
-            <div>{{ $invoice['cliente']['ciudad'] ?? '—' }}</div>
-        </div>
-    </div>
+    {{-- Cliente --}}
+    <table class="caja" style="margin-top:8pt;">
+        <tr>
+            <td style="width:50%;">
+                <div class="etiqueta">Señores</div>
+                <div style="font-weight:bold;">{{ $doc['cliente']['nombre'] ?: '—' }}</div>
+                <div class="etiqueta" style="margin-top:3pt;">NIT / Cédula</div>
+                <div>{{ $doc['cliente']['nit'] ?: '—' }}</div>
+                <div class="etiqueta" style="margin-top:3pt;">Dirección</div>
+                <div>{{ $doc['cliente']['direccion'] ?: '—' }}</div>
+            </td>
+            <td style="width:50%;">
+                <div class="etiqueta">Teléfono</div>
+                <div>{{ $doc['cliente']['telefono'] ?: '—' }}</div>
+                <div class="etiqueta" style="margin-top:3pt;">Ciudad</div>
+                <div>{{ $doc['cliente']['ciudad'] ?: '—' }}</div>
+            </td>
+        </tr>
+    </table>
 
-    <!-- Orden de compra / Medio de pago (encima de la tabla de ítems) -->
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;margin-bottom:6px;gap:12px;">
-        <div style="font-size:9pt;">
-            <strong>Orden de compra:</strong>
-            <span style="margin-left:6px;">{{ $invoice['orden_compra'] ?? '—' }}</span>
-        </div>
-        <div style="font-size:9pt;text-align:right;">
-            <strong>Medio de pago:</strong>
-            <span style="margin-left:6px;">{{ strtoupper($invoice['medio_pago'] ?? '—') }}</span>
-        </div>
-    </div>
-
-    <table class="items" aria-label="items">
+    {{-- Conceptos --}}
+    <table class="items" style="margin-top:8pt;">
         <thead>
-            <tr style="background:#f4f4f4;color:#333;font-weight:700;">
-                <th style="width:30px;text-align:center;">Ítem</th>
+            <tr>
+                <th class="centro" style="width:24pt;">Ítem</th>
                 <th>Descripción</th>
-                <th style="width:60px;text-align:center;">Cant.</th>
-                <th style="width:90px;text-align:right;">Vr. Unitario</th>
-                <th style="width:90px;text-align:right;">Vr. Bruto</th>
+                <th class="centro" style="width:50pt;">Cant.</th>
+                <th class="der" style="width:80pt;">Vr. unitario</th>
+                <th class="der" style="width:85pt;">Subtotal</th>
             </tr>
         </thead>
         <tbody>
-        @php $items = $invoice['items'] ?? []; @endphp
-        @forelse($items as $index => $it)
-            <tr>
-                <td style="text-align:center;vertical-align:top;">{{ $index+1 }}</td>
-                <td style="vertical-align:top;">{{ $it['desc'] ?? '' }}</td>
-                <td style="text-align:center;vertical-align:top;">{{ $it['cant'] ?? '' }}</td>
-                <td style="text-align:right;vertical-align:top;">{{ isset($it['precio']) ? '$'.number_format($it['precio'],0,',','.') : '-' }}</td>
-                <td style="text-align:right;vertical-align:top;">{{ isset($it['cant'],$it['precio']) ? '$'.number_format(($it['cant']*$it['precio']),0,',','.') : '$0' }}</td>
-            </tr>
-        @empty
-            @for($i=0;$i<5;$i++)
-            <tr>
-                <td style="text-align:center;vertical-align:top;">{{ $i+1 }}</td>
-                <td style="vertical-align:top;"></td>
-                <td style="text-align:center;vertical-align:top;"></td>
-                <td style="text-align:right;vertical-align:top;"></td>
-                <td style="text-align:right;vertical-align:top;"></td>
-            </tr>
-            @endfor
-        @endforelse
+            @foreach($doc['lineas'] as $l)
+                <tr>
+                    <td class="centro">{{ $l['n'] }}</td>
+                    <td>{{ $l['descripcion'] }}</td>
+                    <td class="centro">{{ $l['cantidad'] }}</td>
+                    <td class="der">{{ $l['precio'] }}</td>
+                    <td class="der">{{ $l['subtotal'] }}</td>
+                </tr>
+            @endforeach
         </tbody>
     </table>
 
-    <div class="totals" style="display:flex;justify-content:space-between;align-items:flex-start;margin-top:8pt; gap:12px;">
-        <div style="max-width:60%;">
-            <div class="small-muted">OBSERVACIONES</div>
-            <div style="min-height:24pt;white-space:pre-wrap;">{{ $invoice['observaciones'] ?? '—' }}</div>
-        </div>
-        <div style="width:220px;text-align:right;">
-            <div class="small-muted">TOTAL BRUTO</div>
-            <div class="total-value">{{ isset($invoice['total']) ? '$'.number_format($invoice['total'],0,',','.') : '$0' }}</div>
-        </div>
-    </div>
+    {{-- Totales y observaciones --}}
+    <table style="margin-top:8pt;">
+        <tr>
+            <td style="width:55%;padding-right:10pt;">
+                <div class="etiqueta">Observaciones</div>
+                <div style="white-space:pre-wrap;">{{ $doc['observaciones'] ?: '—' }}</div>
+            </td>
+            <td style="width:45%;">
+                <table class="totales caja">
+                    <tr><td>Total</td><td class="der total-final">{{ $doc['total'] }}</td></tr>
+                    <tr><td>Pagos confirmados</td><td class="der">{{ $doc['pagado'] }}</td></tr>
+                    <tr><td style="font-weight:bold;">Saldo pendiente</td><td class="der" style="font-weight:bold;">{{ $doc['saldo'] }}</td></tr>
+                </table>
+            </td>
+        </tr>
+    </table>
 
-    </div>
-    @if(! $isPartial && request()->query('autoprint'))
-        <script>window.onload = function(){ window.print(); };</script>
+    {{-- Pagos confirmados --}}
+    <div class="etiqueta" style="margin-top:10pt;">Pagos confirmados</div>
+    @if(count($doc['pagos']))
+        <table class="pagos">
+            <thead><tr><th>Fecha y hora</th><th>Método</th><th>Recibido por</th><th>Referencia</th><th class="der">Valor</th></tr></thead>
+            <tbody>
+                @foreach($doc['pagos'] as $p)
+                    <tr>
+                        <td>{{ $p['fecha'] }}</td>
+                        <td>{{ $p['metodo'] }}</td>
+                        <td>{{ $p['usuario'] }}</td>
+                        <td>{{ $p['referencia'] ?: '—' }}</td>
+                        <td class="der">{{ $p['valor'] }}</td>
+                    </tr>
+                @endforeach
+            </tbody>
+        </table>
+    @else
+        <div style="font-size:8pt;color:#6b7280;">No hay pagos registrados.</div>
     @endif
-    @unless($isPartial)
-    </body>
-    </html>
-    @endunless
+
+    @if(count($doc['metodos_historicos']))
+        <div class="etiqueta" style="margin-top:8pt;">Medios de pago registrados antes del registro individual de pagos (informativo)</div>
+        <table class="pagos">
+            @foreach($doc['metodos_historicos'] as $m)
+                <tr><td>{{ $m['metodo'] }}</td><td class="der">{{ $m['valor'] }}</td></tr>
+            @endforeach
+        </table>
+    @endif
+
+    <div class="pie">Documento generado con la información registrada en Esencia Retro.</div>
+</div>
+@if($modo === 'html' && $autoimprimir)
+    <script>window.addEventListener('load', function () { window.print(); });</script>
+@endif
+</body>
+</html>
