@@ -41,7 +41,7 @@
                         <td class="px-3 py-2">{{ $u->rol->name ?? 'Sin Rol' }}</td>
                         <td class="px-3 py-2 flex gap-2">
                             <button onclick="openEditModal({{ $u->id }}, '{{ addslashes($u->name) }}', '{{ addslashes($u->email) }}', {{ $u->role_id ?? 'null' }})" class="px-2 py-1 bg-white/5 rounded">Editar</button>
-                            <form method="POST" action="{{ route('admin.users.delete', ['id' => $u->id]) }}" onsubmit="return confirm('¿Eliminar usuario?')">
+                            <form method="POST" action="{{ route('admin.users.delete', ['id' => $u->id]) }}" data-confirmar-titulo="Eliminar usuario" data-confirmar-boton="Eliminar" data-confirmar="¿Eliminar el usuario {{ $u->name }}?">
                                 @csrf
                                 <button type="submit" class="px-2 py-1 bg-error/10 text-error rounded">Eliminar</button>
                             </form>

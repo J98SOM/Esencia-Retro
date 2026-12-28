@@ -47,16 +47,8 @@ class MesaController extends Controller
 
     public function destroy(Mesa $mesa): RedirectResponse
     {
-        $mesa->delete();
+        $resultado = \App\Support\Catalogo\Catalogo::eliminarMesa($mesa->id);
 
-        return redirect()->route('mesas.index')->with('success', 'Mesa eliminada.');
-    }
-
-    public function cards(): View
-    {
-        // Eager-load the single latest factura per mesa and its productos to show status and preload selections
-        $mesas = Mesa::with('latestFactura.productos')->orderBy('nombre')->get();
-
-        return view('mesas.cards', compact('mesas'));
+        return redirect()->route('mesas.index')->with('success', \App\Support\Catalogo\Catalogo::mensaje($resultado, 'mesa', true));
     }
 }

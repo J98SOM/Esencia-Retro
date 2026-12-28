@@ -5,6 +5,8 @@
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
     <title>Checkout - Esencia Retro</title>
     <link rel="icon" type="image/png" href="{{ asset('img/icon.png') }}">
+    {{-- Recibos POS: ancho de rollo preferido (58/80 mm) y apertura segura de la ventana --}}
+    @vite(['resources/js/pos-printer.js', 'resources/js/cobros-pendientes.js', 'resources/js/dialogo.js'])
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet"/>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
@@ -241,8 +243,19 @@
                 </div>
 
                 <div class="mt-8 pt-4">
+                    @if(session('error') || $errors->any())
+                        <div class="mb-4 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-sm font-bold" role="alert">
+                            {{ session('error') ?: $errors->first() }}
+                        </div>
+                    @endif
                     <form id="checkout-form" action="{{ route('admin.checkout.pay', ['id' => $mesaId]) }}" method="POST">
                         @csrf
+                        {{-- El cobro identifica la factura y el total que se está viendo; la clave evita cobros duplicados --}}
+                        <input type="hidden" name="factura_id" value="{{ $factura->id }}">
+                        <input type="hidden" name="total_esperado" value="{{ $totalEsperado }}">
+                        <input type="hidden" name="idempotency_key" value="{{ $claveCobro }}">
+                        <input type="hidden" name="turno_id" value="{{ $turnoId }}">
+                        <input type="hidden" name="huella_pedido" value="{{ $huellaPedido }}">
                         <input type="hidden" name="monto_efectivo" id="hidden-efectivo" value="0">
                         <input type="hidden" name="monto_tarjeta" id="hidden-tarjeta" value="0">
                         <input type="hidden" name="monto_qr" id="hidden-qr" value="0">
@@ -251,6 +264,21 @@
                             FINALIZAR PAGO
                         </button>
                     </form>
+                    <div id="checkout-aviso" class="hidden mt-4 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-sm font-bold" role="alert" aria-live="assertive"></div>
+                    {{-- Se muestra solo cuando el servidor confirmó el cobro --}}
+                    <div id="checkout-resultado" class="hidden p-6 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 space-y-3" role="status" aria-live="polite">
+                        <p class="text-lg font-black text-white" data-campo="titulo">Cobro registrado</p>
+                        <div class="text-sm space-y-1">
+                            <div>Factura: <span class="font-bold text-white" data-campo="factura"></span></div>
+                            <div>Total cobrado: <span class="font-bold text-white" data-campo="total"></span></div>
+                            <div>Cambio: <span class="font-bold text-white" data-campo="cambio"></span></div>
+                        </div>
+                        <p class="text-xs text-emerald-300" data-campo="nota"></p>
+                        <div class="flex gap-3 pt-2">
+                            <button type="button" data-accion="imprimir" class="flex-1 py-3 rounded-xl bg-primary text-on-primary font-bold text-sm">Imprimir recibo</button>
+                            <a href="{{ route('admin.mesas') }}" class="flex-1 py-3 rounded-xl border border-white/10 text-white font-bold text-sm text-center hover:bg-white/5">Volver a mesas</a>
+                        </div>
+                    </div>
                 </div>
             </section>
         </div>
@@ -284,12 +312,29 @@
                                     {{ $prod->nombre ?? $item->descripcion }}
                                 </td>
                                 <td class="py-4 text-center text-slate-300 font-medium">{{ intval($item->cantidad) }}</td>
-                                <td class="py-4 text-right text-slate-300">${{ number_format($item->precio_unitario, 0, ',', '.') }}</td>
+                                @php $comercialCobro = \App\Support\Descuentos\PrecioComercial::desdeLinea($item); @endphp
+                                <td class="py-4 text-right text-slate-300" data-precio-linea="{{ $item->id }}">
+                                    @if($comercialCobro->tienePromocion())
+                                        <span class="block text-xs text-slate-500 line-through">{{ \App\Support\Dinero::formato($comercialCobro->originalCentavos) }}</span>
+                                        <span class="block text-[10px] text-primary font-black">−{{ \App\Support\Descuentos\PreciosPromocionales::porcentajeCorto($comercialCobro->porcentajeCentesimas) }}% {{ $comercialCobro->promocionNombre }}</span>
+                                    @endif
+                                    ${{ number_format($item->precio_unitario, 0, ',', '.') }}
+                                </td>
                                 <td class="py-4 text-right font-bold text-white">${{ number_format($precioTotal, 0, ',', '.') }}</td>
                             </tr>
                         @endforeach
                     </tbody>
                     <tfoot>
+                        @if(($resumenDescuentos['descuento'] ?? 0) > 0)
+                            <tr class="text-sm" data-resumen="bruto">
+                                <td colspan="3" class="py-2 text-right text-slate-400 font-medium">Subtotal antes de descuentos</td>
+                                <td class="py-2 text-right text-slate-300">{{ \App\Support\Dinero::formato($resumenDescuentos['bruto']) }}</td>
+                            </tr>
+                            <tr class="text-sm" data-resumen="descuento">
+                                <td colspan="3" class="py-2 text-right text-primary font-medium">Total ahorrado</td>
+                                <td class="py-2 text-right text-primary font-bold">−{{ \App\Support\Dinero::formato($resumenDescuentos['descuento']) }}</td>
+                            </tr>
+                        @endif
                         <tr class="text-sm">
                             <td colspan="3" class="py-4 text-right text-slate-400 font-medium">Subtotal</td>
                             <td class="py-4 text-right font-bold text-white">${{ number_format($subtotal, 0, ',', '.') }}</td>
@@ -330,7 +375,7 @@
                 const received = valEfectivo + valTarjeta + valQr;
                 receivedEl.textContent = '$' + new Intl.NumberFormat('es-CO').format(received);
                 
-                // Change is normally only given from cash, but for simplicity here we compute overall change
+                // El cambio solo sale del efectivo (misma regla que valida el servidor)
                 const change = Math.max(0, received - total);
                 changeEl.textContent = '$' + new Intl.NumberFormat('es-CO').format(change);
                 
@@ -356,137 +401,249 @@
                 });
             });
 
+            /*
+             * Cobro: (a) se envía al servidor, (b) se espera su confirmación, (c) se toma
+             * el ID de la factura confirmada y (d) el recibo se abre desde la ruta de
+             * recibos POS con los datos guardados. Nunca se imprime un cobro rechazado.
+             * Si la impresión falla, se bloquea la ventana emergente o se cancela, el
+             * cobro ya quedó registrado: se puede reimprimir sin volver a cobrar.
+             * Ante un corte de conexión se reintenta con la MISMA clave de idempotencia:
+             * el servidor devuelve el cobro original en lugar de duplicarlo.
+             */
             const checkoutForm = document.getElementById('checkout-form');
-            if (checkoutForm) {
-                const items = @json($items->map(fn($item) => ['cantidad' => intval($item->cantidad), 'nombre' => $item->producto->nombre ?? $item->descripcion, 'total' => $item->cantidad * $item->precio_unitario]));
-                const orderNumber = '{{ $factura->numero_orden ?? str_pad($factura->id, 4, "0", STR_PAD_LEFT) }}';
-                const mesaNombre = '{{ $mesa->nombre ?? "POS" }}';
-                
-                @php
-                    $logoPath = public_path('img/logo-bw.png');
-                    $logoBase64 = '';
-                    if (file_exists($logoPath)) {
-                        $logoBase64 = 'data:image/png;base64,' . base64_encode(file_get_contents($logoPath));
-                    }
-                @endphp
-                const logoSrc = '{!! $logoBase64 !!}';
+            const avisoCobro = document.getElementById('checkout-aviso');
+            const panelResultado = document.getElementById('checkout-resultado');
+            const urlRecibo = @json(route('admin.pos.receipt', ['id' => '__FACTURA__']));
+            const formatoPesos = (v) => '$' + new Intl.NumberFormat('es-CO').format(Math.round(Number(v) || 0));
 
-                checkoutForm.addEventListener('submit', function(e) {
+            function mostrarAviso(texto) {
+                if (!avisoCobro) { window.EsenciaDialogo?.avisar({ tipo: 'error', titulo: 'Cobro', mensaje: texto }); return; }
+                avisoCobro.textContent = texto;
+                avisoCobro.classList.remove('hidden');
+            }
+
+            function abrirRecibo(facturaId, ventanaPrevia) {
+                const url = window.PosPrinter
+                    ? window.PosPrinter.urlRecibo(urlRecibo, facturaId)
+                    : urlRecibo.replace('__FACTURA__', encodeURIComponent(facturaId));
+                try {
+                    if (ventanaPrevia && !ventanaPrevia.closed) {
+                        ventanaPrevia.location.href = url;
+                        return true;
+                    }
+                    return !!window.open(url, '_blank', 'width=400,height=600');
+                } catch (e) {
+                    return false;
+                }
+            }
+
+            function mostrarCobroConfirmado(datos, quiereImprimir, reciboAbierto) {
+                checkoutForm.classList.add('hidden');
+                if (avisoCobro) avisoCobro.classList.add('hidden');
+                if (!panelResultado) return;
+                panelResultado.querySelector('[data-campo="titulo"]').textContent = datos.repetida
+                    ? 'Este cobro ya estaba registrado (no se cobró dos veces)'
+                    : 'Cobro registrado';
+                panelResultado.querySelector('[data-campo="factura"]').textContent = '#' + datos.factura_id;
+                panelResultado.querySelector('[data-campo="total"]').textContent = formatoPesos(datos.total);
+                panelResultado.querySelector('[data-campo="cambio"]').textContent = formatoPesos(datos.cambio);
+                const nota = panelResultado.querySelector('[data-campo="nota"]');
+                nota.textContent = quiereImprimir && !reciboAbierto
+                    ? 'El navegador bloqueó la ventana del recibo. El cobro ya está registrado: usa "Imprimir recibo".'
+                    : 'Puedes imprimir o reimprimir el recibo cuantas veces necesites.';
+                panelResultado.querySelector('[data-accion="imprimir"]').onclick = () => {
+                    if (!abrirRecibo(datos.factura_id, null)) {
+                        nota.textContent = 'Permite las ventanas emergentes de este sitio para imprimir el recibo.';
+                    }
+                };
+                panelResultado.classList.remove('hidden');
+            }
+
+            /*
+             * Cobro con resultado desconocido (sin respuesta del servidor): se guarda con su
+             * clave y TODOS sus datos, asociado al usuario de la sesión y a esta factura
+             * (resources/js/cobros-pendientes.js). Mientras no se conozca el resultado, los
+             * montos quedan bloqueados y el reintento (incluso tras recargar o volver a
+             * iniciar sesión) reenvía la MISMA clave y los MISMOS datos: si ya se había
+             * registrado, no se duplica. Otro usuario en este navegador no lo ve ni lo
+             * reenvía.
+             */
+            const CP = window.CobrosPendientes || null;
+            const usuarioId = @json(auth()->id());
+            const mesaNombre = @json($mesa->nombre);
+            const campoClave = checkoutForm ? checkoutForm.querySelector('input[name="idempotency_key"]') : null;
+            const campoFactura = checkoutForm ? checkoutForm.querySelector('input[name="factura_id"]') : null;
+            const facturaId = campoFactura ? campoFactura.value : '';
+            // Clave propia de esta pantalla (se repone si se descarta un cobro pendiente)
+            const claveOriginal = campoClave ? campoClave.value : '';
+            const tokenCsrf = () => (checkoutForm && checkoutForm.querySelector('input[name="_token"]')?.value)
+                || document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+            const fmt = (v) => v ? new Intl.NumberFormat('es-CO').format(v) : '';
+            let pendiente = null;
+
+            function bloquearMontos() {
+                [inputEfectivo, inputTarjeta, inputQr].forEach(i => { i.readOnly = true; });
+            }
+            function olvidarPendiente() {
+                if (CP) CP.olvidarCobroPendiente(usuarioId, facturaId);
+                pendiente = null;
+                if (campoClave) campoClave.value = claveOriginal;
+                [inputEfectivo, inputTarjeta, inputQr].forEach(i => { i.readOnly = false; });
+            }
+
+            if (CP && CP.descartarCobrosAntiguos() > 0) {
+                mostrarAviso('Se descartó, sin reenviarlo, un cobro sin confirmar guardado por una versión anterior de esta pantalla. Antes de cobrar, comprueba en Caja que esta mesa no figure ya como cobrada.');
+            }
+            pendiente = (CP && checkoutForm) ? CP.leerCobroPendiente(usuarioId, facturaId) : null;
+            if (pendiente) {
+                campoClave.value = pendiente.campos.idempotency_key;
+                inputEfectivo.value = fmt(pendiente.montos?.efectivo);
+                inputTarjeta.value = fmt(pendiente.montos?.tarjeta);
+                inputQr.value = fmt(pendiente.montos?.qr);
+                updateChange();
+                bloquearMontos();
+                mostrarAviso('Tienes un cobro de este pedido cuyo resultado no se pudo confirmar. Pulsa "Finalizar pago" para verificarlo con los mismos montos: si ya se registró, no se cobrará dos veces.');
+            }
+
+            if (checkoutForm) {
+                checkoutForm.addEventListener('submit', async function(e) {
                     e.preventDefault();
-                    
-                    const valEfectivo = parseAmount(inputEfectivo.value);
-                    const valTarjeta = parseAmount(inputTarjeta.value);
-                    const valQr = parseAmount(inputQr.value);
-                    const received = valEfectivo + valTarjeta + valQr;
-                    
-                    if (received < total) {
-                        alert('El monto recibido es menor al total a pagar.');
+                    if (!CP) {
+                        mostrarAviso('No se cargó el módulo de cobro. Recarga la página antes de cobrar.');
                         return;
                     }
 
-                    if(confirm('¿Desea imprimir el ticket de la factura cobrada?')) {
-                        const printWindow = window.open('', '_blank', 'width=400,height=600');
-                        
-                        let itemsHtml = '';
-                        items.forEach(item => {
-                            itemsHtml += `
-                                <tr>
-                                    <td class="col-qty">${item.cantidad}</td>
-                                    <td class="col-desc">${item.nombre}</td>
-                                    <td class="col-total">$${new Intl.NumberFormat('es-CO').format(item.total)}</td>
-                                </tr>
-                            `;
-                        });
+                    if (!pendiente) {
+                        const valEfectivo = parseAmount(inputEfectivo.value);
+                        const valTarjeta = parseAmount(inputTarjeta.value);
+                        const valQr = parseAmount(inputQr.value);
+                        const received = valEfectivo + valTarjeta + valQr;
 
-                        let pagosHtml = '';
-                        if (valEfectivo > 0) pagosHtml += `<tr><td class="text-left uppercase">EFECTIVO</td><td class="text-right">$${new Intl.NumberFormat('es-CO').format(valEfectivo)}</td></tr>`;
-                        if (valTarjeta > 0) pagosHtml += `<tr><td class="text-left uppercase">TARJETA</td><td class="text-right">$${new Intl.NumberFormat('es-CO').format(valTarjeta)}</td></tr>`;
-                        if (valQr > 0) pagosHtml += `<tr><td class="text-left uppercase">QR / TRANSF</td><td class="text-right">$${new Intl.NumberFormat('es-CO').format(valQr)}</td></tr>`;
-
-                        let cambioHtml = '';
-                        const change = Math.max(0, received - total);
-                        if (change > 0) {
-                            cambioHtml = `<tr><td class="text-left uppercase font-bold mt-2">CAMBIO</td><td class="text-right font-bold mt-2">$${new Intl.NumberFormat('es-CO').format(change)}</td></tr>`;
+                        if (received < total) {
+                            mostrarAviso('El monto recibido es menor al total a pagar.');
+                            return;
                         }
-
-                        const dateStr = new Date().toLocaleString('es-CO', {day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit'});
-
-                        const html = `
-<!DOCTYPE html>
-<html lang="es">
-<head>
-    <meta charset="UTF-8">
-    <title>Ticket #${orderNumber}</title>
-    <style>
-        @page { margin: 0; padding: 0; }
-        body { font-family: 'Courier New', Courier, monospace; font-size: 10px; color: #000; margin: 0 auto; padding: 5px; width: 200px; }
-        .text-center { text-align: center; } .text-right { text-align: right; } .text-left { text-align: left; }
-        .font-bold { font-weight: bold; } .uppercase { text-transform: uppercase; }
-        .mb-1 { margin-bottom: 5px; } .mb-2 { margin-bottom: 10px; } .mt-2 { margin-top: 10px; }
-        .divider { border-bottom: 1px dashed #000; margin: 5px 0; }
-        .logo { max-width: 170px; width: 100%; height: auto; margin: -10px auto -10px auto; display: block; object-fit: contain; }
-        table { width: 100%; border-collapse: collapse; }
-        table th, table td { padding: 2px 0; vertical-align: top; }
-        .col-qty { width: 15%; } .col-desc { width: 55%; } .col-total { width: 30%; text-align: right; }
-    </style>
-</head>
-<body>
-    <div class="text-center mb-2">
-        <img src="${logoSrc}" class="logo" alt="Logo">
-        <div class="font-bold uppercase">ESENCIA RETRO</div>
-        <div>NIT: 1,007,450,540</div>
-        <div>Tel: 3162218491 - 3209180085</div>
-        <div>Ciudad Soacha San Mateo</div>
-        <div>Correo: esenciaretro10@gmail.com</div>
-    </div>
-    <div class="divider"></div>
-    <div class="mb-2">
-        <div><span class="font-bold">Ticket:</span> #${orderNumber}</div>
-        <div><span class="font-bold">Fecha:</span> ${dateStr}</div>
-        <div><span class="font-bold">Mesa:</span> ${mesaNombre}</div>
-    </div>
-    <div class="divider"></div>
-    <table class="mb-2">
-        <thead>
-            <tr><th class="text-left col-qty">Cant</th><th class="text-left col-desc">Producto</th><th class="text-right col-total">Total</th></tr>
-        </thead>
-        <tbody>
-            ${itemsHtml}
-        </tbody>
-    </table>
-    <div class="divider"></div>
-    <table class="mb-2 font-bold">
-        <tr><td class="text-left uppercase">Total a Pagar</td><td class="text-right">$${new Intl.NumberFormat('es-CO').format(total)}</td></tr>
-    </table>
-    <div class="divider"></div>
-    <table class="mb-2">
-        ${pagosHtml}
-        ${cambioHtml}
-    </table>
-    <div class="divider"></div>
-    <div class="text-center mt-2">
-        <div class="font-bold uppercase mb-1">¡Gracias por su visita!</div>
-        <div>Vuelva pronto</div>
-    </div>
-    <script>
-        window.onload = function() { window.print(); }
-        window.onafterprint = function() { window.close(); }
-    <\/script>
-</body>
-</html>`;
-                        printWindow.document.open();
-                        printWindow.document.write(html);
-                        printWindow.document.close();
-
-                        showLoader('Procesando pago...');
-                        this.submit();
-                    } else {
-                        showLoader('Procesando pago...');
-                        this.submit();
+                        if (valTarjeta + valQr > total) {
+                            mostrarAviso('Tarjeta y QR no pueden superar el total: el cambio solo se entrega en efectivo.');
+                            return;
+                        }
                     }
+                    // Evita un segundo envío por doble clic (el servidor además es idempotente)
+                    if (checkoutForm.dataset.enviando === '1') {
+                        return;
+                    }
+                    checkoutForm.dataset.enviando = '1';
+                    const botonPagar = checkoutForm.querySelector('button[type="submit"]');
+                    if (botonPagar) botonPagar.disabled = true;
+                    if (avisoCobro) avisoCobro.classList.add('hidden');
+
+                    // La ventana se abre dentro del clic (evita el bloqueo de ventanas
+                    // emergentes) pero solo muestra el recibo si el servidor confirma el cobro.
+                    // "Imprimir" es un clic propio: la ventana se abre dentro de esa activación del usuario.
+                    const quiereImprimir = !window.EsenciaDialogo ? false : await window.EsenciaDialogo.confirmar({
+                        tipo: 'info',
+                        titulo: 'Recibo',
+                        mensaje: '¿Desea imprimir el recibo cuando el cobro quede confirmado?',
+                        confirmar: 'Imprimir',
+                        cancelar: 'No imprimir',
+                    });
+                    let ventanaRecibo = null;
+                    if (quiereImprimir) {
+                        try {
+                            ventanaRecibo = window.open('', '_blank', 'width=400,height=600');
+                            if (ventanaRecibo) {
+                                ventanaRecibo.document.write('<p style="font-family:monospace;padding:16px">Confirmando el cobro con el servidor...</p>');
+                            }
+                        } catch (err) {
+                            ventanaRecibo = null;
+                        }
+                    }
+                    const cerrarVentana = () => { try { if (ventanaRecibo && !ventanaRecibo.closed) ventanaRecibo.close(); } catch (err) {} };
+                    const reactivar = () => {
+                        checkoutForm.dataset.enviando = '0';
+                        if (botonPagar) botonPagar.disabled = false;
+                    };
+
+                    // El cobro se guarda ANTES de enviarlo (sin el token CSRF)
+                    if (!pendiente) {
+                        updateChange();
+                        const campos = Object.fromEntries(new FormData(checkoutForm).entries());
+                        pendiente = CP.guardarCobroPendiente(usuarioId, {
+                            url: checkoutForm.action,
+                            mesa: @json((int) $mesaId),
+                            mesaNombre,
+                            campos,
+                            montos: { efectivo: parseAmount(inputEfectivo.value), tarjeta: parseAmount(inputTarjeta.value), qr: parseAmount(inputQr.value) },
+                        });
+                        if (!pendiente) {
+                            cerrarVentana();
+                            reactivar();
+                            mostrarAviso('El navegador no permite guardar el cobro antes de enviarlo (almacenamiento local deshabilitado). No se envió nada: habilítalo o usa otro navegador.');
+                            return;
+                        }
+                    }
+                    bloquearMontos();
+                    showLoader('Procesando pago...');
+                    // Se reenvían EXACTAMENTE los datos guardados (misma clave), con el CSRF actual
+                    const cuerpo = new FormData();
+                    cuerpo.append('_token', tokenCsrf());
+                    Object.entries(pendiente.campos).forEach(([k, v]) => cuerpo.append(k, v));
+                    let respuesta = null;
+                    let lectura = { datos: {}, jsonValido: false };
+                    try {
+                        respuesta = await fetch(checkoutForm.action, {
+                            method: 'POST',
+                            body: cuerpo,
+                            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                            credentials: 'same-origin',
+                        });
+                        lectura = await CP.leerRespuesta(respuesta);
+                    } catch (err) {
+                        respuesta = null;
+                    }
+                    hideLoader();
+                    const datos = lectura.datos;
+                    // Solo una confirmación fiable (o un rechazo JSON explícito) resuelve el cobro;
+                    // ver clasificarRespuesta en resources/js/cobros-pendientes.js
+                    const resultado = CP.clasificarRespuesta(respuesta, datos, lectura.jsonValido);
+
+                    if (resultado.estado === 'confirmado' && respuesta.ok && datos && datos.success && datos.factura_id) {
+                        const abierto = quiereImprimir ? abrirRecibo(datos.factura_id, ventanaRecibo) : false;
+                        olvidarPendiente();
+                        mostrarCobroConfirmado(datos, quiereImprimir, abierto);
+                        return;
+                    }
+
+                    cerrarVentana();
+                    const estado = respuesta ? respuesta.status : 0;
+                    // Sin confirmación fiable (red, 5xx, saturación, sesión, 403, redirección a una
+                    // pantalla HTML, 200 sin datos de confirmación, JSON inválido): no prueba que el
+                    // cobro no se registró; se conservan clave y datos.
+                    if (resultado.estado !== 'rechazado') {
+                        reactivar();
+                        if (resultado.motivo === 'conexion') {
+                            mostrarAviso('No se pudo confirmar el cobro por un problema de conexión. Los montos quedan bloqueados: vuelve a pulsar "Finalizar pago" para verificarlo. Si ya se había registrado, no se cobrará dos veces. Si el pedido deja de aparecer, verifícalo desde Caja.');
+                        } else {
+                            mostrarAviso(CP.mensajeDesconocido(resultado, 'el cobro', datos) + ' Vuelve a pulsar "Finalizar pago" para verificarlo con los mismos montos; si el pedido deja de aparecer, verifícalo desde Caja.');
+                        }
+                        return;
+                    }
+
+                    // Cobro rechazado: el servidor confirma que NO se registró; no se imprime nada
+                    olvidarPendiente();
+                    reactivar();
+                    mostrarAviso(CP.mensajeDeRespuesta(datos, 'El cobro no se registró (error ' + estado + '). Revisa los datos e inténtalo de nuevo.'));
                 });
             }
         });
+
+        function hideLoader() {
+            const loader = document.getElementById('global-loader');
+            if (loader) {
+                loader.classList.add('opacity-0', 'pointer-events-none');
+                loader.classList.remove('opacity-100');
+            }
+        }
 
         // Global Loading Screen Functions for Checkout
         function showLoader(text = 'Procesando...') {

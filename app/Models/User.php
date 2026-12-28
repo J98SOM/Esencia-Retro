@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use App\Support\Roles;
 use Laravel\Sanctum\HasApiTokens;
 
 #[Fillable(['name', 'email', 'password', 'role_id'])]
@@ -47,6 +48,31 @@ class User extends Authenticatable
     public function role(): BelongsTo
     {
         return $this->rol();
+    }
+
+    /**
+     * Rol del usuario para decisiones de autorización.
+     *
+     * Única fuente confiable: role_id -> roles.name. La columna heredada
+     * "role" (string) se ignora deliberadamente, porque además oculta a la
+     * relación role() cuando se accede como $user->role.
+     * Devuelve null si el rol es nulo o no reconocido (denegación por defecto).
+     */
+    public function rolNormalizado(): ?string
+    {
+        return Roles::normalizar($this->rol?->name);
+    }
+
+    public function tieneRol(string ...$roles): bool
+    {
+        $rol = $this->rolNormalizado();
+
+        return $rol !== null && in_array($rol, $roles, true);
+    }
+
+    public function esAdmin(): bool
+    {
+        return $this->tieneRol(Roles::ADMIN);
     }
 
     /**

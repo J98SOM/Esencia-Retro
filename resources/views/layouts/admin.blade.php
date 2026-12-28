@@ -3,6 +3,7 @@
 <head>
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>@yield('title', 'Esencia Retro - Command Center')</title>
     <link rel="icon" type="image/png" href="{{ asset('img/icon.png') }}">
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
@@ -121,6 +122,14 @@
         </div>
         
         <div class="flex-1 flex flex-col overflow-x-hidden">
+            @if(session('acceso_denegado'))
+                <div class="px-8 pt-6" role="alert">
+                    <div class="p-3 rounded bg-red-700/10 text-red-300 flex items-center gap-2">
+                        <span class="material-symbols-outlined text-base">block</span>
+                        <span>{{ session('acceso_denegado') }}</span>
+                    </div>
+                </div>
+            @endif
             @yield('content')
         </div>
 
@@ -142,9 +151,11 @@
     <div id="modal-overlay" class="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] hidden items-center justify-center opacity-0 transition-opacity duration-300">
         <!-- New Order Modal -->
         @php
-            $freeMesas = \App\Models\Mesa::whereDoesntHave('facturas', function($query) {
-                $query->whereNotIn(\Illuminate\Support\Facades\DB::raw('LOWER(estatus)'), ['pagado', 'pagada']);
-            })->orderBy('nombre')->get();
+            $freeMesas = \App\Models\Mesa::activos()->whereDoesntHave('facturas', function($query) {
+                $query->whereNotIn(\Illuminate\Support\Facades\DB::raw(\App\Support\EstadoFactura::SQL), \App\Support\EstadoFactura::PAGADA);
+            })
+            ->when(! \Illuminate\Support\Facades\Gate::allows('mesas.administrativas'), fn ($q) => $q->where('es_admin', false))
+            ->orderBy('nombre')->get();
             $hasActiveCaja = \App\Models\AperturaCaja::where('estado', 'abierta')->exists();
         @endphp
         <div id="modal-new-order" class="modal-content hidden bg-surface-container-low border border-white/10 p-8 rounded-3xl w-full max-w-md shadow-2xl transform scale-95 transition-transform duration-300">
@@ -192,10 +203,7 @@
             </p>
             <div class="flex gap-3 pt-4 border-t border-white/10">
                 <button type="button" onclick="closeModals()" class="flex-1 py-3 rounded-xl border border-white/10 hover:bg-white/5 transition-colors font-bold text-sm text-white">Volver</button>
-                @php
-                    $currentUserRole = strtolower(optional(auth()->user()->rol)->name ?? '');
-                @endphp
-                @if($currentUserRole === 'admin')
+                @can('caja.abrir_cerrar')
                     <a href="{{ route('admin.caja') }}" class="flex-1 py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm text-center flex items-center justify-center gap-1">
                         <span class="material-symbols-outlined text-sm">lock_open</span>
                         Abrir Caja
@@ -204,7 +212,7 @@
                     <div class="flex-1 py-3 bg-white/5 text-slate-400 font-bold rounded-xl text-xs text-center flex items-center justify-center">
                         Pide al Administrador abrir caja
                     </div>
-                @endif
+                @endcan
             </div>
         </div>
 
@@ -235,8 +243,11 @@
             </a>
         </div>
         @php
-            $allProducts = \App\Models\Producto::orderBy('nombre')->get();
+            $allProducts = \App\Models\Producto::activos()->orderBy('nombre')->get();
             $beverageProducts = $allProducts->filter(fn($p) => !$p->esPetaco());
+            // Precio comercial de hoy (promociones) para todo el menú en una sola resolución.
+            // Es informativo: el servidor vuelve a calcularlo al registrar cada unidad.
+            $preciosMenu = auth()->check() ? \App\Support\Descuentos\PreciosPromocionales::resolver($allProducts) : [];
         @endphp
         <!-- Añadir Producto a la orden Modal (global) -->
         <div id="modal-add-product-order" class="modal-content hidden bg-surface-container-low border border-white/10 p-6 md:p-8 rounded-2xl w-full max-w-5xl shadow-2xl transform scale-95 transition-transform duration-300 sm:mx-3 sm:my-4 sm:rounded-xl sm:h-[calc(100vh-4rem)] sm:overflow-hidden">
@@ -267,7 +278,7 @@
                                                 <p class="font-bold text-white text-base md:text-lg whitespace-nowrap overflow-visible">{{ $p->nombre }}</p>
                                                 <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/30">📦 Petaco</span>
                                             </div>
-                                            <p class="text-sm md:text-base text-primary font-bold mt-1">${{ number_format($p->precio, 2) }}</p>
+                                            @include('pedido.partials.precio-menu', ['precioMenu' => $preciosMenu[$p->id] ?? null, 'productoMenu' => $p])
                                         </div>
                                     </div>
                                 </div>
@@ -276,7 +287,7 @@
                                         <label class="text-[11px] text-slate-500 font-bold">CANT:</label>
                                         <input type="number" name="products[{{ $p->id }}]" id="petaco-qty-{{ $p->id }}" min="0" value="0" class="w-16 rounded bg-surface-container-highest border border-white/10 text-white text-xs p-1.5 text-center focus:outline-none focus:border-primary font-bold">
                                     </div>
-                                    <button type="button" onclick="openPetacoConfigModal({{ $p->id }}, '{{ addslashes($p->nombre) }}', '{{ number_format($p->precio, 0, ',', '.') }}')" class="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 hover:bg-amber-500 hover:text-black font-bold text-xs flex items-center gap-1.5 transition-all shadow-sm">
+                                    <button type="button" onclick="openPetacoConfigModal({{ $p->id }}, '{{ addslashes($p->nombre) }}', '{{ isset($preciosMenu[$p->id]) ? ltrim(\App\Support\Dinero::formato($preciosMenu[$p->id]->finalCentavos()), '$') : number_format($p->precio, 0, ',', '.') }}')" class="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 hover:bg-amber-500 hover:text-black font-bold text-xs flex items-center gap-1.5 transition-all shadow-sm">
                                         <span class="material-symbols-outlined text-sm">local_bar</span>
                                         <span>Bebidas</span>
                                         <span id="petaco-badge-count-{{ $p->id }}" class="hidden bg-amber-400 text-black px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none">0</span>
@@ -293,7 +304,7 @@
                                 <div class="flex-1 min-w-0 flex flex-col justify-between relative">
                                     <div>
                                         <p class="font-bold text-white text-base md:text-lg whitespace-nowrap overflow-visible">{{ $p->nombre }}</p>
-                                        <p class="text-sm md:text-base text-primary font-bold mt-1">${{ number_format($p->precio, 2) }}</p>
+                                        @include('pedido.partials.precio-menu', ['precioMenu' => $preciosMenu[$p->id] ?? null, 'productoMenu' => $p])
                                     </div>
                                     <div class="mt-4 flex items-center gap-3">
                                         <label class="text-xs text-slate-500 font-bold">CANTIDAD:</label>
@@ -439,7 +450,7 @@
         });
 
         // Petaco Dynamic Beverages Handler (Modal-based)
-        const availableBeverages = @json($beverageProducts->map(fn($b) => ['id' => $b->id, 'nombre' => $b->nombre])->values());
+        const availableBeverages = {{ \Illuminate\Support\Js::from($beverageProducts->map(fn($b) => ['id' => $b->id, 'nombre' => $b->nombre])->values()) }};
         let currentConfigPetacoId = null;
         const petacoConfigState = {}; // { [productId]: [ { producto_id, cantidad } ] }
 

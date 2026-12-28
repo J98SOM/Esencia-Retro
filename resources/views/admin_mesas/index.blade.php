@@ -15,11 +15,11 @@
                 <input id="mesas-search" class="w-full bg-surface-container-low border-none focus:ring-2 focus:ring-primary text-on-surface placeholder:text-slate-500 rounded-xl px-4 py-3 pl-11 outline-none" placeholder="Buscar mesa..." type="text"/>
                 <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">search</span>
             </div>
-            @if(auth()->user()->rol && auth()->user()->rol->name === 'admin')
+            @can('mesas.administrar')
             <button onclick="openModal('modal-add-table')" class="p-3 bg-primary rounded-xl text-on-primary font-bold hover:scale-95 transition-all whitespace-nowrap">
                 Nueva Mesa
             </button>
-            @endif
+            @endcan
         </div>
     </div>
 
@@ -27,6 +27,14 @@
         <div class="mb-4">
             <div class="p-3 rounded bg-emerald-700/10 text-emerald-300">
                 {{ session('success') }}
+            </div>
+        </div>
+    @endif
+
+    @if(session('error'))
+        <div class="mb-4">
+            <div class="p-3 rounded bg-error/20 text-error" role="alert">
+                {{ session('error') }}
             </div>
         </div>
     @endif
@@ -42,8 +50,8 @@
     <!-- Status Filter Bar -->
     <div class="flex flex-wrap gap-4 mb-10" id="mesas-filters">
         <button id="btn-filter-all" data-status="all" class="filter-btn px-6 py-2 rounded-full bg-primary text-on-primary font-bold text-sm shadow-xl shadow-primary/10">Todas (<span id="count-all">{{ $mesas->count() }}</span>)</button>
-        <button id="btn-filter-libres" data-status="libre" class="filter-btn px-6 py-2 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors font-bold text-sm">Libres (<span id="count-libres">{{ $mesas->filter(fn($m) => !($m->latestFactura && !in_array(strtolower($m->latestFactura->estatus), ['pagado', 'pagada'])))->count() }}</span>)</button>
-        <button id="btn-filter-ocupadas" data-status="ocupada" class="filter-btn px-6 py-2 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors font-bold text-sm">Ocupadas (<span id="count-ocupadas">{{ $mesas->filter(fn($m) => $m->latestFactura && !in_array(strtolower($m->latestFactura->estatus), ['pagado', 'pagada']))->count() }}</span>)</button>
+        <button id="btn-filter-libres" data-status="libre" class="filter-btn px-6 py-2 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors font-bold text-sm">Libres (<span id="count-libres">{{ $mesas->filter(fn($m) => !($m->latestFactura && ! \App\Support\EstadoFactura::esPagada($m->latestFactura->estatus)))->count() }}</span>)</button>
+        <button id="btn-filter-ocupadas" data-status="ocupada" class="filter-btn px-6 py-2 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors font-bold text-sm">Ocupadas (<span id="count-ocupadas">{{ $mesas->filter(fn($m) => $m->latestFactura && ! \App\Support\EstadoFactura::esPagada($m->latestFactura->estatus))->count() }}</span>)</button>
     </div>
 
     @php
@@ -54,7 +62,7 @@
     <div id="mesas-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
         @foreach($mesas as $m)
             @php
-                $isOccupied = $m->latestFactura && !in_array(strtolower($m->latestFactura->estatus), ['pagado', 'pagada']);
+                $isOccupied = $m->latestFactura && ! \App\Support\EstadoFactura::esPagada($m->latestFactura->estatus);
                 $status = $isOccupied ? 'ocupada' : 'libre';
             @endphp
             <div class="mesa-card-item group relative {{ $isOccupied ? 'bg-surface-container-highest' : 'bg-surface-container-low' }} rounded-3xl p-6 border border-white/5 overflow-hidden transition-all duration-300 hover:shadow-2xl hover:shadow-primary/10" data-status="{{ $status }}" data-nombre="{{ strtolower($m->nombre) }}">
@@ -95,17 +103,30 @@
                                 <button type="button" onclick="openModal('modal-caja-cerrada-alerta')" class="flex-1 py-2 bg-white/5 hover:bg-white/10 rounded-lg text-center text-[10px] font-bold uppercase tracking-widest block transition-colors w-full">Detalles</button>
                             @endif
                         @endif
-                        @if(auth()->user()->rol && auth()->user()->rol->name === 'admin')
-                        <form method="POST" action="{{ route('admin.mesas.delete', ['id' => $m->id]) }}" onsubmit="return confirm('¿Eliminar mesa?')">
+                        @can('mesas.administrar')
+                        <form method="POST" action="{{ route('admin.mesas.delete', ['id' => $m->id]) }}" data-confirmar-titulo="Eliminar mesa" data-confirmar-boton="Eliminar" data-confirmar="¿Eliminar la mesa {{ $m->nombre }}? Si tiene facturas anteriores se archivará para conservar su historial. Con un pedido pendiente no se puede eliminar.">
                             @csrf
                             <button type="submit" class="w-full py-2 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-[10px] font-bold uppercase tracking-widest transition-colors">Eliminar</button>
                         </form>
-                        @endif
+                        @endcan
                     </div>
                 </div>
             </div>
         @endforeach
     </div>
+    @if($mesasArchivadas->isNotEmpty())
+        <details class="mt-8 bg-surface-container-low rounded-2xl border border-white/5 p-6">
+            <summary class="cursor-pointer text-xs font-bold uppercase tracking-widest text-outline">Mesas archivadas ({{ $mesasArchivadas->count() }})</summary>
+            <div class="mt-4 space-y-2">
+                @foreach($mesasArchivadas as $a)
+                    <div class="flex items-center justify-between text-sm">
+                        <span class="text-on-surface-variant">{{ $a->nombre }} · archivada {{ $a->archivado_at?->format('d/m/Y') }}</span>
+                        <form method="POST" action="{{ route('admin.mesas.restaurar', ['id' => $a->id]) }}">@csrf<button type="submit" class="text-xs font-bold text-primary bg-primary/10 hover:bg-primary hover:text-on-primary px-3 py-1.5 rounded-lg">Restaurar</button></form>
+                    </div>
+                @endforeach
+            </div>
+        </details>
+    @endif
 </div>
 
 @push('modals')
@@ -209,7 +230,7 @@
         initMesasFilters();
 
         if (window.Echo) {
-            window.Echo.channel('pedidos-canal')
+            window.Echo.private('pedidos')
                 .listen('.pedido.actualizado', (e) => {
                     console.log('Pedido actualizado recibido en mesas:', e);
                     if (typeof window.playNotificationSound === 'function') {
