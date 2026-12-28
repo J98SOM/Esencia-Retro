@@ -54,7 +54,7 @@ Route::post('/login', function (Request $request) {
     ]);
 
     // Límite de intentos: 5 por minuto por email + IP
-    $throttleKey = strtolower($credentials['email']).'|'.$request->ip();
+    $throttleKey = strtolower($credentials['email']).'|'.\App\Support\Seguridad\IpCliente::de($request);
     if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
         $segundos = RateLimiter::availableIn($throttleKey);
         return back()->onlyInput('email')->withErrors([

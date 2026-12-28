@@ -13,6 +13,7 @@ use App\Support\Permisos;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use App\Support\Seguridad\IpCliente;
 use Illuminate\Support\Facades\RateLimiter;
 
 class AppServiceProvider extends ServiceProvider
@@ -78,7 +79,7 @@ class AppServiceProvider extends ServiceProvider
             $email = $request->input('email');
             $email = is_string($email) ? mb_strtolower(mb_substr($email, 0, 255)) : '';
 
-            return Limit::perMinute(5)->by($email.'|'.$request->ip());
+            return Limit::perMinute(5)->by($email.'|'.IpCliente::de($request));
         });
 
         // Login web y API: tope por IP que se aplica ANTES de validar el correo, para
@@ -87,7 +88,7 @@ class AppServiceProvider extends ServiceProvider
         // IP pública; el límite fino sigue siendo el de 5/min por correo + IP.
         RateLimiter::for('login-ip', function (Request $request) {
             return Limit::perMinute(self::LOGIN_INTENTOS_POR_IP)
-                ->by('login-ip|'.$request->ip())
+                ->by('login-ip|'.IpCliente::de($request))
                 ->response(function (Request $request, array $headers) {
                     $segundos = (int) ($headers['Retry-After'] ?? 60);
                     $mensaje = "Demasiados intentos de inicio de sesión desde esta red. Intenta de nuevo en {$segundos} segundos.";
@@ -102,7 +103,7 @@ class AppServiceProvider extends ServiceProvider
 
         // Verificación de contraseña de mesas administrativas: 5 por minuto por usuario y mesa.
         RateLimiter::for('mesa-password', function (Request $request) {
-            return Limit::perMinute(5)->by(($request->user()?->id ?? $request->ip()).'|'.$request->route('id'));
+            return Limit::perMinute(5)->by(($request->user()?->id ?? IpCliente::de($request)).'|'.$request->route('id'));
         });
     }
 }

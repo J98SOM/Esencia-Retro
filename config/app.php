@@ -123,4 +123,16 @@ return [
         'store' => env('APP_MAINTENANCE_STORE', 'database'),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | IP del cliente para límites de intentos
+    |--------------------------------------------------------------------------
+    |
+    | En Railway (que inyecta RAILWAY_ENVIRONMENT en cada servicio) los límites
+    | de intentos usan X-Real-IP, fijada por su proxy. Ver App\Support\Seguridad\IpCliente.
+    |
+    */
+
+    'confiar_x_real_ip' => (bool) env('RAILWAY_ENVIRONMENT'),
+
 ];

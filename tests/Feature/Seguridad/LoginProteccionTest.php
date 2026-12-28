@@ -198,10 +198,11 @@ class LoginProteccionTest extends TestCase
 
     // -------------------------------------------------------- IP detrás del proxy
 
-    public function test_ip_del_cliente_se_toma_del_proxy_y_no_se_puede_falsear(): void
+    public function test_fuera_de_railway_la_ip_sale_del_proxy_inmediato(): void
     {
-        // Railway: el proxy (REMOTE_ADDR) agrega la IP real al final de X-Forwarded-For.
-        // Lo que el cliente ponga antes en esa cabecera no cambia su IP.
+        // Proxy estándar (REMOTE_ADDR) que agrega la IP real al final de X-Forwarded-For:
+        // lo que el cliente ponga antes en esa cabecera no cambia su IP.
+        config(['app.confiar_x_real_ip' => false]);
         $proxy = ['REMOTE_ADDR' => '10.0.0.5'];
 
         for ($i = 0; $i < AppServiceProvider::LOGIN_INTENTOS_POR_IP; $i++) {
@@ -222,5 +223,65 @@ class LoginProteccionTest extends TestCase
             ->withHeader('X-Forwarded-For', '203.0.113.100')
             ->postJson('/api/login', ['email' => 'otro@example.com', 'password' => 'x'])
             ->assertStatus(401);
+    }
+
+    public function test_en_railway_los_limites_usan_x_real_ip_y_no_x_forwarded_for(): void
+    {
+        // En Railway, un X-Forwarded-For enviado por el cliente hacía variar la IP en
+        // cada petición. Con X-Real-IP (fijada por el proxy de Railway) no hay escape.
+        config(['app.confiar_x_real_ip' => true]);
+        $proxy = ['REMOTE_ADDR' => '10.0.0.5'];
+
+        for ($i = 0; $i < AppServiceProvider::LOGIN_INTENTOS_POR_IP; $i++) {
+            $this->withServerVariables($proxy)
+                ->withHeaders(['X-Real-IP' => '203.0.113.50', 'X-Forwarded-For' => "192.0.2.{$i}"])
+                ->postJson('/api/login', ['email' => "intruso{$i}@example.com", 'password' => 'x'])
+                ->assertStatus(401);
+        }
+
+        $this->withServerVariables($proxy)
+            ->withHeaders(['X-Real-IP' => '203.0.113.50', 'X-Forwarded-For' => '198.51.100.1'])
+            ->postJson('/api/login', ['email' => 'otro@example.com', 'password' => 'x'])
+            ->assertStatus(429);
+
+        // Otro cliente (otra X-Real-IP) detrás del mismo proxy entra con normalidad
+        $usuario = $this->usuarioConClave('mesero');
+        $this->withServerVariables($proxy)
+            ->withHeaders(['X-Real-IP' => '203.0.113.60', 'X-Forwarded-For' => '198.51.100.1'])
+            ->postJson('/api/login', ['email' => $usuario->email, 'password' => self::CLAVE])
+            ->assertOk();
+    }
+
+    public function test_en_railway_el_limite_por_correo_del_login_web_usa_x_real_ip(): void
+    {
+        config(['app.confiar_x_real_ip' => true]);
+        $usuario = $this->usuarioConClave('admin');
+
+        for ($i = 0; $i < 5; $i++) {
+            $this->withHeaders(['X-Real-IP' => '203.0.113.70', 'X-Forwarded-For' => "192.0.2.{$i}"])
+                ->from('/')->post('/login', ['email' => $usuario->email, 'password' => 'incorrecta']);
+        }
+
+        // Cambiar X-Forwarded-For no evita el bloqueo, ni siquiera con la clave correcta
+        $r = $this->withHeaders(['X-Real-IP' => '203.0.113.70', 'X-Forwarded-For' => '192.0.2.99'])
+            ->from('/')->post('/login', ['email' => $usuario->email, 'password' => self::CLAVE]);
+        $this->assertStringContainsString('Demasiados intentos', $this->mensajesWebDelCorreo($r)[0]);
+        $this->assertGuest();
+    }
+
+    public function test_fuera_de_railway_x_real_ip_se_ignora(): void
+    {
+        // Sin el proxy de Railway, X-Real-IP la pondría el propio cliente: no se usa
+        config(['app.confiar_x_real_ip' => false]);
+
+        for ($i = 0; $i < AppServiceProvider::LOGIN_INTENTOS_POR_IP; $i++) {
+            $this->withHeader('X-Real-IP', "192.0.2.{$i}")
+                ->postJson('/api/login', ['email' => "intruso{$i}@example.com", 'password' => 'x'])
+                ->assertStatus(401);
+        }
+
+        $this->withHeader('X-Real-IP', '192.0.2.250')
+            ->postJson('/api/login', ['email' => 'otro@example.com', 'password' => 'x'])
+            ->assertStatus(429);
     }
 }
