@@ -46,9 +46,11 @@ Route::get('/', function () {
 
 // Login Form Submit (Direct Database/Session Auth)
 Route::post('/login', function (Request $request) {
+    // Tipo y longitud antes del formato (bail): un correo enorme o que no es texto
+    // se rechaza sin llegar a la validación RFC, que es la costosa.
     $credentials = $request->validate([
-        'email' => 'required|email',
-        'password' => 'required',
+        'email' => ['bail', 'required', 'string', 'max:255', 'email'],
+        'password' => ['bail', 'required', 'string'],
     ]);
 
     // Límite de intentos: 5 por minuto por email + IP
@@ -90,7 +92,7 @@ Route::post('/login', function (Request $request) {
     return back()->onlyInput('email')->withErrors([
         'email' => 'Las credenciales no coinciden con nuestros registros.',
     ]);
-})->name('login.post');
+})->middleware('throttle:login-ip')->name('login.post');
 
 // Logout Route
 Route::post('/logout', function (Request $request) {
