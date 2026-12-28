@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
 
 // Registro público eliminado: las cuentas solo se crean desde la administración (POST /api/users o /admin/users).
-Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login');
+Route::post('/login', [AuthController::class, 'login'])->middleware(['throttle:login-ip', 'throttle:login']);
 
 // Server-Sent Events stream. Autenticación con auth:sanctum (cookie de sesión del
 // mismo origen o cabecera Authorization: Bearer). Ya NO se acepta el token en la
