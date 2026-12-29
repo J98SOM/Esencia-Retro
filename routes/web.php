@@ -1,8 +1,6 @@
 <?php
 
 use App\Http\Controllers\AlquilerController;
-use App\Http\Controllers\InventarioController;
-use App\Http\Controllers\MesaController;
 use App\Http\Controllers\CajaController;
 use App\Http\Controllers\DescuentoController;
 use App\Models\Factura;
