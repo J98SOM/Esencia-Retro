@@ -105,12 +105,16 @@ Route::post('/logout', function (Request $request) {
 // Keep original admin views prefix mapping with Session Authentication
 Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     
-    Route::get('/dashboard', function () {
-        $mesas = Mesa::activos()->with(['latestFactura.productos.producto'])
-            ->when(! Gate::allows('mesas.administrativas'), fn ($q) => $q->where('es_admin', false))
-            ->orderByRaw('LENGTH(nombre) ASC')
-            ->orderBy('nombre', 'ASC')
-            ->get();
+    // Mesas activas visibles para el usuario (las administrativas solo con permiso), con su
+    // último pedido. La usan Dashboard y Mesas, y sus actualizaciones parciales (fase 06).
+    $mesasVisibles = fn () => Mesa::activos()->with(['latestFactura.productos.producto'])
+        ->when(! Gate::allows('mesas.administrativas'), fn ($q) => $q->where('es_admin', false))
+        ->orderByRaw('LENGTH(nombre) ASC')
+        ->orderBy('nombre', 'ASC')
+        ->get();
+
+    Route::get('/dashboard', function () use ($mesasVisibles) {
+        $mesas = $mesasVisibles();
         $pedidosActivos = Factura::whereNotIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA)
             ->count();
 
@@ -140,6 +144,16 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
 
         return view('dashboard.index', compact('mesas', 'ventasDia', 'pedidosActivos', 'topProducto', 'topProductoQty', 'alertasInventario', 'alertas', 'activeCaja'));
     })->middleware('permiso:dashboard.ver')->name('dashboard');
+
+    // Fase 06: cuadrícula de mesas del dashboard para la actualización en tiempo real
+    // (antes se descargaba el dashboard completo, con sus estadísticas, en cada evento).
+    Route::get('/dashboard/mesas', function () use ($mesasVisibles) {
+        $mesas = $mesasVisibles();
+        $activeCaja = \App\Models\AperturaCaja::where('estado', 'abierta')->first();
+
+        return response()->view('dashboard.partials.mesas', compact('mesas', 'activeCaja'))
+            ->header('Cache-Control', 'no-store, private');
+    })->middleware('permiso:dashboard.ver')->name('dashboard.mesas');
 
     // CRUD de Productos (Web)
     Route::get('/productos', function () {
@@ -272,20 +286,22 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     })->middleware('permiso:inventario.administrar')->name('inventario.restaurar');
 
     // CRUD de Mesas (Web)
-    Route::get('/mesas', function () {
-        $query = Mesa::activos()->with(['latestFactura.productos.producto'])
-            ->orderByRaw('LENGTH(nombre) ASC')
-            ->orderBy('nombre', 'ASC');
-            
-        if (! Gate::allows('mesas.administrativas')) {
-            $query->where('es_admin', false);
-        }
-        
-        $mesas = $query->get();
+    Route::get('/mesas', function () use ($mesasVisibles) {
+        $mesas = $mesasVisibles();
         $mesasArchivadas = Gate::allows('mesas.administrar') ? Mesa::archivados()->orderBy('nombre')->get() : collect();
         $activeCaja = \App\Models\AperturaCaja::where('estado', 'abierta')->exists();
         return view('admin_mesas.index', compact('mesas', 'mesasArchivadas', 'activeCaja'));
     })->middleware('permiso:mesas.ver')->name('mesas');
+
+    // Fase 06: filtros y cuadrícula de Mesas para la actualización en tiempo real
+    // (antes se descargaba la página completa en cada evento).
+    Route::get('/mesas/secciones', function () use ($mesasVisibles) {
+        $mesas = $mesasVisibles();
+        $activeCaja = \App\Models\AperturaCaja::where('estado', 'abierta')->exists();
+
+        return response()->view('admin_mesas.secciones', compact('mesas', 'activeCaja'))
+            ->header('Cache-Control', 'no-store, private');
+    })->middleware('permiso:mesas.ver')->name('mesas.secciones');
 
     Route::post('/mesas', function (Request $request) {
         $data = $request->validate([
@@ -361,7 +377,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
     // Pedidos & Mesas Interaction (No endpoints)
     // Vista del pedido: siempre el pedido POS pendiente de la mesa (nunca un
     // alquiler asociado a la mesa ni una factura ya pagada).
-    $datosPedido = function (Mesa $mesa) {
+    $datosPedido = function (Mesa $mesa, bool $conMenu = true) {
         $factura = PedidoPos::pendienteDeMesa($mesa, false);
         $factura?->load(['productos' => fn ($q) => $q->orderBy('id'), 'productos.producto', 'productos.estatusTracking', 'productos.petacoItems.producto']);
         $items = $factura ? $factura->productos : [];
@@ -382,13 +398,16 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             // Menú del modal «Agregar productos» (pedido.partials.modal-menu). Antes lo cargaba el
             // layout en todas las páginas; solo se usa aquí. Precio de hoy informativo: el servidor
             // lo vuelve a calcular al registrar cada unidad.
+        ] + ($conMenu ? [
             'menuProductos' => $menu = Producto::activos()->orderBy('nombre')->get(),
             'preciosMenu' => \App\Support\Descuentos\PreciosPromocionales::resolver($menu),
-        ];
+        ] : []);
     };
 
+    // Fase 06: las respuestas de agregar o modificar productos devuelven solo las secciones que
+    // actualiza la pantalla (pedido.secciones), no la página completa con el layout y el menú.
     $renderPedidoHtml = function ($mesaId) use ($datosPedido) {
-        return view('pedido.index', $datosPedido(Mesa::findOrFail($mesaId)))->render();
+        return view('pedido.secciones', $datosPedido(Mesa::findOrFail($mesaId), false))->render();
     };
 
     // Mesas libres para el modal «Nueva orden» (se pide al abrir el modal). Mismas reglas que
@@ -413,6 +432,19 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
 
         return view('pedido.index', $datosPedido($mesa));
     })->middleware('permiso:pedidos.gestionar')->name('pedido');
+
+    // Fase 06: secciones del pedido para la actualización en tiempo real (antes se descargaba
+    // la página completa). Mismos permisos y comprobaciones que la pantalla; con la caja
+    // cerrada responde 409 y la pantalla conserva lo que muestra.
+    Route::get('/mesas/{id}/pedido/secciones', function ($id) use ($renderPedidoHtml) {
+        if (! TurnoCaja::actual()) {
+            return response('', 409)->header('Cache-Control', 'no-store, private');
+        }
+        $mesa = Mesa::findOrFail($id);
+        if ($denegado = AccesoMesas::verificar(request(), $mesa)) { return $denegado; }
+
+        return response($renderPedidoHtml($mesa->id))->header('Cache-Control', 'no-store, private');
+    })->middleware('permiso:pedidos.gestionar')->name('pedido.secciones');
 
     /*
      * Agregar productos al pedido de una mesa. Una sola transacción:
