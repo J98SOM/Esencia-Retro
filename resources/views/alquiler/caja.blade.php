@@ -5,11 +5,22 @@
 @push('styles')
     @vite('resources/css/alquiler.css')
     <style>
-        .caja-top { display:flex; gap:1rem; align-items:center; justify-content:space-between; }
-        .caja-logo { display:flex; gap:1rem; align-items:center; }
-        .caja-summary { display:flex; gap:1rem; align-items:center; }
-        .summary-box { background:rgba(255,255,255,0.03); padding:1rem; border-radius:.75rem; min-width:160px; }
-        .payments { display:flex; gap:.75rem; flex-direction:column;  }
+        /* Reglas de una sola clase: capa "components", por debajo de las utilidades de Tailwind
+           (que las sobrescriben, como cuando Tailwind venía del CDN). */
+        @layer components {
+            .caja-top { display:flex; gap:1rem; align-items:center; justify-content:space-between; }
+            .caja-logo { display:flex; gap:1rem; align-items:center; }
+            .caja-summary { display:flex; gap:1rem; align-items:center; }
+            .summary-box { background:rgba(255,255,255,0.03); padding:1rem; border-radius:.75rem; min-width:160px; }
+            .payments { display:flex; gap:.75rem; flex-direction:column;  }
+            .remove-row { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,0.08); padding: .2rem .5rem; border-radius: .375rem; font-size: .9rem; }
+            .payment-method, .payment-amount { color: #ffffff !important; }
+            .payments-legend { color: #ffffff; font-size: 0.85rem; margin-bottom: .25rem; opacity: .9; }
+            .caja-dd { position: absolute; background: #0b1220; border: 1px solid rgba(255,255,255,0.06); color: #fff; z-index: 1200; max-height: 220px; overflow-y: auto; border-radius: .375rem; box-shadow: 0 6px 18px rgba(0,0,0,0.6); }
+            .caja-table-wrap { max-height: calc(100vh - 360px); overflow-y: auto; }
+            .caja-btn { color:#fff; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.10); padding: .35rem .6rem; border-radius: .5rem; font-weight: 700; line-height: 1; }
+            .caja-resultados { position:absolute; left:0; right:0; top:100%; margin-top:.25rem; background:#0b1220; border:1px solid rgba(255,255,255,0.10); border-radius:.75rem; max-height: 320px; overflow-y:auto; z-index: 40; box-shadow: 0 12px 30px rgba(0,0,0,.6); }
+        }
         .payments input { width:180px; }
         /* Table inputs: high-contrast for dark background */
         table.caja-table { width:100%; border-collapse: separate; border-spacing: 0; }
@@ -33,25 +44,18 @@
         table.caja-table .caja-sub { color: #ffffff !important; font-weight: 700; }
 
         /* Make remove button visible and consistent */
-        .remove-row { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,0.08); padding: .2rem .5rem; border-radius: .375rem; font-size: .9rem; }
         .remove-row.hidden { display: none !important; }
         /* Ensure payment controls are readable on dark background */
-        .payment-method, .payment-amount { color: #ffffff !important; }
         .payment-method option { color: #000000; }
         .payment-amount::placeholder { color: rgba(255,255,255,0.6); }
         /* Small legend for available payment methods */
-        .payments-legend { color: #ffffff; font-size: 0.85rem; margin-bottom: .25rem; opacity: .9; }
         table.caja-table td, table.caja-table th { padding:.5rem; }
         /* Autocomplete dropdown */
-        .caja-dd { position: absolute; background: #0b1220; border: 1px solid rgba(255,255,255,0.06); color: #fff; z-index: 1200; max-height: 220px; overflow-y: auto; border-radius: .375rem; box-shadow: 0 6px 18px rgba(0,0,0,0.6); }
         .caja-dd .item { padding: .45rem .6rem; cursor: pointer; border-bottom: 1px solid rgba(255,255,255,0.02); }
-        .caja-table-wrap { max-height: calc(100vh - 360px); overflow-y: auto; }
         .caja-table thead th { position: sticky; top: 0; z-index: 5; }
         /* Venta directa */
-        .caja-btn { color:#fff; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.10); padding: .35rem .6rem; border-radius: .5rem; font-weight: 700; line-height: 1; }
         .caja-btn:hover { background: rgba(255,255,255,0.08); }
         .caja-btn:disabled { opacity: .5; cursor: not-allowed; }
-        .caja-resultados { position:absolute; left:0; right:0; top:100%; margin-top:.25rem; background:#0b1220; border:1px solid rgba(255,255,255,0.10); border-radius:.75rem; max-height: 320px; overflow-y:auto; z-index: 40; box-shadow: 0 12px 30px rgba(0,0,0,.6); }
         .caja-resultados .caja-resultado + .caja-resultado { border-top: 1px solid rgba(255,255,255,0.04); }
         #caja-aviso[data-tipo="info"] { background: rgba(56,189,248,.08); border-color: rgba(56,189,248,.3); color: #bae6fd; }
         .caja-pago input { width: 100%; text-align: right; font-weight: 800; font-size: 1.05rem; }

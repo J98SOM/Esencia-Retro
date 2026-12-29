@@ -8,6 +8,8 @@ export default defineConfig({
             input: [
                 'resources/css/app.css',
                 'resources/js/app.js',
+                // Cobro de mesa: mismo tema con su escala de radios (ver resources/css/checkout.css)
+                'resources/css/checkout.css',
                 'resources/css/alquiler.css',
                 'resources/js/alquiler.js',
                 // Caja POS: venta directa y recibos (ver resources/views/alquiler/caja.blade.php)

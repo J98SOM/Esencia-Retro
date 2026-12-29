@@ -20,7 +20,8 @@
                 </div>
                 <h2 class="text-3xl font-extrabold tracking-tight text-white">Alquiler de Salón</h2>
             </div>
-            <p class="text-on-surface-variant text-sm mt-1 ml-13">Gestión y facturación de eventos y reservas de salón</p>
+            {{-- Fase 06: sin ml-13, clase que Tailwind v3 (CDN) no tenía: el subtítulo siempre se mostró sin sangría --}}
+            <p class="text-on-surface-variant text-sm mt-1">Gestión y facturación de eventos y reservas de salón</p>
         </div>
         <div class="flex gap-3">
             <button onclick="limpiarFormulario()"

@@ -6,73 +6,20 @@
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>@yield('title', 'Esencia Retro - Command Center')</title>
     <link rel="icon" type="image/png" href="{{ asset('img/icon.png') }}">
-    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&amp;display=swap" rel="stylesheet"/>
-    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
     @stack('styles')
-    <script id="tailwind-config">
-        tailwind.config = {
-            darkMode: "class",
-            theme: {
-                extend: {
-                    "colors": {
-                        "primary": "#eabc4e",
-                        "on-primary": "#3a2b00",
-                        "primary-container": "#554100",
-                        "on-primary-container": "#ffdea2",
-                        "secondary": "#d0c5a0",
-                        "on-secondary": "#353020",
-                        "secondary-container": "#4c4634",
-                        "on-secondary-container": "#ece5c0",
-                        "tertiary": "#a1d0ba",
-                        "on-tertiary": "#043725",
-                        "tertiary-container": "#234e3b",
-                        "on-tertiary-container": "#bceccf",
-                        "error": "#ffb4ab",
-                        "on-error": "#690005",
-                        "error-container": "#93000a",
-                        "on-error-container": "#ffdad6",
-                        "background": "#000000",
-                        "on-background": "#e4e2de",
-                        "surface": "#000000",
-                        "on-surface": "#e4e2de",
-                        "surface-variant": "#1c2026",
-                        "on-surface-variant": "#c8c6c0",
-                        "outline": "#919089",
-                        "outline-variant": "#46453f",
-                        "surface-container-lowest": "#000000",
-                        "surface-container-low": "#0a0a0a",
-                        "surface-container": "#111111",
-                        "surface-container-high": "#1a1a1a",
-                        "surface-container-highest": "#242424",
-                        "inverse-surface": "#e4e2de",
-                        "inverse-on-surface": "#000000",
-                        "inverse-primary": "#735c00"
-                    },
-                    "borderRadius": {
-                        "DEFAULT": "0.25rem",
-                        "lg": "0.5rem",
-                        "xl": "0.75rem",
-                        "full": "9999px"
-                    },
-                    "fontFamily": {
-                        "headline": ["Inter"],
-                        "body": ["Inter"],
-                        "label": ["Inter"]
-                    }
-                },
-            },
-        }
-    </script>
     <style>
-        body { font-family: 'Inter', sans-serif; background-color: #000000; color: #e4e2de; }
-        .material-symbols-outlined { font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24; }
-        .glass { background: rgba(234, 188, 78, 0.05); backdrop-filter: blur(20px); }
-        .glass-card { background: rgba(20, 20, 20, 0.6); backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,0.05); }
-        .glass-panel { background: rgba(10, 10, 10, 0.6); backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,0.05); }
-        .active-glow { box-shadow: 0 0 25px rgba(234, 188, 78, 0.15); border-color: rgba(234, 188, 78, 0.3) !important; }
-        .primary-gradient { background: linear-gradient(135deg, #eabc4e 0%, #8a6c1c 100%); }
+        /* Reglas de un elemento o una clase: capa "components", por debajo de las utilidades de
+           Tailwind (que las sobrescriben, como cuando Tailwind venía del CDN). */
+        @layer components {
+            body { font-family: 'Inter', sans-serif; background-color: #000000; color: #e4e2de; }
+            .material-symbols-outlined { font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24; }
+            .glass { background: rgba(234, 188, 78, 0.05); backdrop-filter: blur(20px); }
+            .glass-card { background: rgba(20, 20, 20, 0.6); backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,0.05); }
+            .glass-panel { background: rgba(10, 10, 10, 0.6); backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,0.05); }
+            .active-glow { box-shadow: 0 0 25px rgba(234, 188, 78, 0.15); border-color: rgba(234, 188, 78, 0.3) !important; }
+            .primary-gradient { background: linear-gradient(135deg, #eabc4e 0%, #8a6c1c 100%); }
+        }
         ::-webkit-scrollbar { width: 6px; }
         ::-webkit-scrollbar-track { background: #000000; }
         ::-webkit-scrollbar-thumb { background: #1a1a1a; border-radius: 10px; }

@@ -7,82 +7,28 @@
     <link rel="icon" type="image/png" href="{{ asset('img/icon.png') }}">
     {{-- Recibos POS: ancho de rollo preferido (58/80 mm) y apertura segura de la ventana --}}
     @vite(['resources/js/pos-printer.js', 'resources/js/cobros-pendientes.js', 'resources/js/dialogo.js'])
-    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet"/>
-    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
-    <script id="tailwind-config">
-          tailwind.config = {
-            darkMode: "class",
-            theme: {
-              extend: {
-                "colors": {
-                    "primary": "#eabc4e",
-                    "on-primary": "#3a2b00",
-                    "primary-container": "#554100",
-                    "on-primary-container": "#ffdea2",
-                    "secondary": "#d0c5a0",
-                    "on-secondary": "#353020",
-                    "secondary-container": "#4c4634",
-                    "on-secondary-container": "#ece5c0",
-                    "tertiary": "#a1d0ba",
-                    "on-tertiary": "#043725",
-                    "tertiary-container": "#234e3b",
-                    "on-tertiary-container": "#bceccf",
-                    "error": "#ffb4ab",
-                    "on-error": "#690005",
-                    "error-container": "#93000a",
-                    "on-error-container": "#ffdad6",
-                    "background": "#000000",
-                    "on-background": "#e4e2de",
-                    "surface": "#000000",
-                    "on-surface": "#e4e2de",
-                    "surface-variant": "#1c2026",
-                    "on-surface-variant": "#c8c6c0",
-                    "outline": "#919089",
-                    "outline-variant": "#46453f",
-                    "surface-container-lowest": "#000000",
-                    "surface-container-low": "#0a0a0a",
-                    "surface-container": "#111111",
-                    "surface-container-high": "#1a1a1a",
-                    "surface-container-highest": "#242424",
-                    "inverse-surface": "#e4e2de",
-                    "inverse-on-surface": "#000000",
-                    "inverse-primary": "#735c00"
-                },
-                "borderRadius": {
-                    "DEFAULT": "0.5rem",
-                    "lg": "0.75rem",
-                    "xl": "1rem",
-                    "2xl": "1.5rem",
-                    "3xl": "2rem",
-                    "full": "9999px"
-                },
-                "fontFamily": {
-                    "headline": ["Inter"],
-                    "body": ["Inter"],
-                    "label": ["Inter"]
-                }
-              },
-            },
-          }
-    </script>
+    @vite('resources/css/checkout.css')
     <style>
-        body { font-family: 'Inter', sans-serif; background-color: #000000; color: #e4e2de; }
-        .glass-card {
-            background: #111111;
-            border: 1px solid rgba(255, 255, 255, 0.05);
-            backdrop-filter: blur(10px);
-        }
-        .material-symbols-outlined {
-            font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 48;
-        }
-        .primary-gradient {
-            background: linear-gradient(135deg, #eabc4e 0%, #8a6c1c 100%);
-        }
-        .keypad-btn {
-            background: rgba(255, 255, 255, 0.05);
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            transition: all 0.2s;
+        /* Reglas de un elemento o una clase: capa "components", por debajo de las utilidades de
+           Tailwind (que las sobrescriben, como cuando Tailwind venía del CDN). */
+        @layer components {
+            body { font-family: 'Inter', sans-serif; background-color: #000000; color: #e4e2de; }
+            .glass-card {
+                background: #111111;
+                border: 1px solid rgba(255, 255, 255, 0.05);
+                backdrop-filter: blur(10px);
+            }
+            .material-symbols-outlined {
+                font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 48;
+            }
+            .primary-gradient {
+                background: linear-gradient(135deg, #eabc4e 0%, #8a6c1c 100%);
+            }
+            .keypad-btn {
+                background: rgba(255, 255, 255, 0.05);
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                transition: all 0.2s;
+            }
         }
         .keypad-btn:hover {
             background: rgba(234, 188, 78, 0.1);
@@ -680,6 +626,7 @@
 
     <!-- Decorative Background Elements -->
     <div class="fixed top-[-10%] right-[-10%] w-[800px] h-[800px] bg-primary/5 rounded-full blur-[150px] -z-10"></div>
-    <div class="fixed bottom-[-10%] left-[-10%] w-[700px] h-[700px] bg-primary/3 rounded-full blur-[150px] -z-10"></div>
+    {{-- Fase 06: sin bg-primary/3, clase que Tailwind v3 (CDN) no tenía: este fondo nunca se mostró --}}
+    <div class="fixed bottom-[-10%] left-[-10%] w-[700px] h-[700px] rounded-full blur-[150px] -z-10"></div>
 </body>
 </html>

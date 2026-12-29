@@ -1,4 +1,6 @@
-@import "tailwindcss";
+/* Fase 06: sin @import "tailwindcss". Las vistas que usan esta hoja ya cargan app.css
+   desde layouts.admin; el import generaba un segundo Tailwind completo (preflight y
+   utilidades con la paleta por defecto) que duplicaba CSS y alteraba los colores del tema. */
 /* ============================================================
    Alquiler de Salón — Estilos dedicados
    Paleta: primary #eabc4e | surface #111111 | bg #000000
@@ -54,50 +56,54 @@
     display: none;
 }
 
-/* --- Toast de guardado -------------------------------------- */
-.alquiler-toast {
-    position: fixed;
-    bottom: 1.5rem;
-    right: 1.5rem;
-    z-index: 200;
-    background: #eabc4e;
-    color: #3a2b00;
-    padding: 0.75rem 1.5rem;
-    border-radius: 0.75rem;
-    font-weight: 700;
-    font-size: 0.875rem;
-    box-shadow: 0 10px 40px rgba(234, 188, 78, 0.3);
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    animation: slideUp 0.3s ease;
+/* Reglas de una sola clase en la capa "components": las utilidades de Tailwind (capa
+   "utilities") las siguen sobrescribiendo, como cuando Tailwind venía del CDN. */
+@layer components {
+    /* --- Toast de guardado -------------------------------------- */
+    .alquiler-toast {
+        position: fixed;
+        bottom: 1.5rem;
+        right: 1.5rem;
+        z-index: 200;
+        background: #eabc4e;
+        color: #3a2b00;
+        padding: 0.75rem 1.5rem;
+        border-radius: 0.75rem;
+        font-weight: 700;
+        font-size: 0.875rem;
+        box-shadow: 0 10px 40px rgba(234, 188, 78, 0.3);
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        animation: slideUp 0.3s ease;
+    }
+
+    /* Ensure display spans for view-mode look like inputs */
+    .item-cant-display,
+    .item-precio-display {
+        display: block;
+        width: 100%;
+        text-align: right;
+        color: #ffffff !important;
+        padding: 0.25rem 0.25rem;
+        box-sizing: border-box;
+    }
+
+    .item-cant-display { text-align: center; }
+
+    /* Readonly input appearance for view-mode */
+    .readonly-input {
+        color: #ffffff !important;
+        background: transparent !important;
+        border: none !important;
+        padding: 0 !important;
+        text-align: right;
+    }
+
+    /* Print helpers: show print-value spans and hide inputs when printing */
+    .print-value { display: none; }
+    .hide-for-print { display: inline-block; }
 }
-
-/* Ensure display spans for view-mode look like inputs */
-.item-cant-display,
-.item-precio-display {
-    display: block;
-    width: 100%;
-    text-align: right;
-    color: #ffffff !important;
-    padding: 0.25rem 0.25rem;
-    box-sizing: border-box;
-}
-
-.item-cant-display { text-align: center; }
-
-/* Readonly input appearance for view-mode */
-.readonly-input {
-    color: #ffffff !important;
-    background: transparent !important;
-    border: none !important;
-    padding: 0 !important;
-    text-align: right;
-}
-
-/* Print helpers: show print-value spans and hide inputs when printing */
-.print-value { display: none; }
-.hide-for-print { display: inline-block; }
 
 @media print {
     .print-value { display: inline-block !important; color: #1a1a1a !important; }
