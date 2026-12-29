@@ -926,25 +926,51 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
         $reporte = \App\Support\Reportes\ReporteVentas::desdeRequest($request);
         $R = \App\Support\Reportes\ReporteVentas::class;
 
-        $facturas = $reporte->facturas()
-            ->leftJoin('mesas', 'mesas.id', '=', 'facturas.mesa_id')
-            ->leftJoin('users as tomador', 'tomador.id', '=', 'facturas.creado_por')
-            ->leftJoin('users as cajero', 'cajero.id', '=', 'facturas.cobrado_por')
-            ->select('facturas.*', 'mesas.nombre as mesa_nombre', 'tomador.name as tomado_por', 'cajero.name as cobrado_por_nombre')
-            ->orderBy(DB::raw($R::FECHA_SQL))
-            ->orderBy('facturas.id')
-            ->get();
-
-        $ids = $facturas->pluck('id');
-        $cantidades = ProductoXFactura::whereIn('factura_id', $ids)->groupBy('factura_id')->selectRaw('factura_id, SUM(cantidad) as total')->pluck('total', 'factura_id');
-        // Descuentos comerciales registrados por factura (etapa 05.3.1; las anteriores no tienen)
-        $descuentosPorFactura = ProductoXFactura::whereIn('factura_id', $ids)->whereNotNull('promocion_id')->groupBy('factura_id')
-            ->selectRaw('factura_id, SUM(cantidad * descuento_unitario) as total')->pluck('total', 'factura_id');
-        $pagos = [];
-        foreach (\App\Models\MetodoPago::whereIn('factura_id', $ids)->get(['factura_id', 'metodo', 'valor']) as $pago) {
-            $metodo = \App\Support\Caja\MetodosPago::clasificar($pago->metodo);
-            $pagos[$pago->factura_id][$metodo] = ($pagos[$pago->factura_id][$metodo] ?? 0) + \App\Support\Dinero::desdeBaseDeDatos($pago->getRawOriginal('valor'));
+        // Exportación por lotes (etapa 05.4): antes se cargaban en memoria todas las facturas,
+        // pagos e inconsistencias del periodo (~150 MB por un año de 40.000 facturas, por encima
+        // del límite habitual de PHP). Ahora se obtiene la lista ordenada de ids y cada lote de
+        // LOTE facturas trae sus filas, cantidades, descuentos, pagos y observaciones. Mismo
+        // contenido y mismo orden (FECHA_SQL, id).
+        // Todo se lee en UNA transacción de solo lectura con instantánea consistente
+        // (REPEATABLE READ): un cobro simultáneo no puede duplicar ni omitir filas entre lotes.
+        $LOTE = 1000;
+        if (DB::transactionLevel() === 0) {
+            DB::statement('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); // solo la próxima transacción
         }
+        DB::beginTransaction();
+        $instantanea = (object) ['abierta' => true];
+        try {
+            $ids = $reporte->facturas()
+                ->orderBy(DB::raw($R::FECHA_SQL))
+                ->orderBy('facturas.id')
+                ->pluck('facturas.id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            throw $e;
+        }
+        $lote = function (array $idsLote) use ($reporte) {
+            $filas = $reporte->facturas()
+                ->whereIn('facturas.id', $idsLote)
+                ->leftJoin('mesas', 'mesas.id', '=', 'facturas.mesa_id')
+                ->leftJoin('users as tomador', 'tomador.id', '=', 'facturas.creado_por')
+                ->leftJoin('users as cajero', 'cajero.id', '=', 'facturas.cobrado_por')
+                ->select('facturas.*', 'mesas.nombre as mesa_nombre', 'tomador.name as tomado_por', 'cajero.name as cobrado_por_nombre')
+                ->get()
+                ->keyBy('id');
+            $cantidades = ProductoXFactura::whereIn('factura_id', $idsLote)->groupBy('factura_id')->selectRaw('factura_id, SUM(cantidad) as total')->pluck('total', 'factura_id');
+            // Descuentos comerciales registrados por factura (etapa 05.3.1; las anteriores no tienen)
+            $descuentos = ProductoXFactura::whereIn('factura_id', $idsLote)->whereNotNull('promocion_id')->groupBy('factura_id')
+                ->selectRaw('factura_id, SUM(cantidad * descuento_unitario) as total')->pluck('total', 'factura_id');
+            $pagos = [];
+            foreach (DB::table('metodos_pago')->whereIn('factura_id', $idsLote)->orderBy('id')->get(['factura_id', 'metodo', 'valor']) as $pago) {
+                $metodo = \App\Support\Caja\MetodosPago::clasificar($pago->metodo);
+                $pagos[$pago->factura_id][$metodo] = ($pagos[$pago->factura_id][$metodo] ?? 0) + \App\Support\Dinero::desdeBaseDeDatos($pago->valor);
+            }
+
+            return [$filas, $cantidades, $descuentos, $pagos, $reporte->inconsistenciasDe($idsLote)];
+        };
 
         $sufijo = match ($reporte->periodo) {
             'turno' => 'turno_'.$reporte->turno->id,
@@ -966,15 +992,17 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'Monto Total', 'Efectivo recibido', 'Cambio', 'Efectivo neto', 'Tarjeta', 'QR', 'Tomado por', 'Cobrado por', 'Observaciones',
             // Etapa 05.3.1 (al final para no mover las columnas existentes)
             'Subtotal antes de descuentos', 'Descuentos'];
-        $inconsistencias = $reporte->inconsistencias();
-
-        $callback = function () use ($facturas, $columnas, $cantidades, $pagos, $R, $inconsistencias, $descuentosPorFactura) {
+        $callback = function () use ($ids, $lote, $LOTE, $columnas, $R, $instantanea) {
+          try {
             $file = fopen('php://output', 'w');
             fprintf($file, chr(0xEF).chr(0xBB).chr(0xBF)); // BOM UTF-8 para Excel
             fputcsv($file, $columnas, ';');
 
             $dec = fn (int $c) => \App\Support\Dinero::aDecimal($c);
-            foreach ($facturas as $f) {
+            foreach (array_chunk($ids, $LOTE) as $idsLote) {
+              [$facturas, $cantidades, $descuentosPorFactura, $pagos, $inconsistencias] = $lote($idsLote);
+              foreach ($idsLote as $idFactura) {
+                $f = $facturas[$idFactura];
                 $p = $pagos[$f->id] ?? [];
                 $efectivo = $p['efectivo'] ?? 0;
                 $cambio = \App\Support\Dinero::desdeBaseDeDatos($f->cambio);
@@ -1001,9 +1029,19 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
                     $dec(\App\Support\Dinero::desdeBaseDeDatos($f->monto_total) + \App\Support\Dinero::desdeBaseDeDatos($descuentosPorFactura[$f->id] ?? '0')),
                     $dec(\App\Support\Dinero::desdeBaseDeDatos($descuentosPorFactura[$f->id] ?? '0')),
                 ]), ';');
+              }
+              flush();
             }
 
             fclose($file);
+            DB::commit();
+            $instantanea->abierta = false;
+          } finally {
+            if ($instantanea->abierta) {
+                $instantanea->abierta = false;
+                DB::rollBack(); // solo lectura: cerrar la instantánea también si algo falló
+            }
+          }
         };
 
         return response()->stream($callback, 200, $headers);

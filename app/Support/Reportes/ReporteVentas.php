@@ -533,17 +533,30 @@ final class ReporteVentas
         return $this->inconsistenciasCalculadas[$tipo] ??= $this->calcularInconsistencias($tipo);
     }
 
-    private function calcularInconsistencias(string $tipo): array
+    /**
+     * Las mismas observaciones que inconsistencias(), solo para las facturas indicadas
+     * del filtro (exportación por lotes: no se carga el mapa de todo el periodo).
+     *
+     * @param  array<int, int>  $ids
+     * @return array<int, string>
+     */
+    public function inconsistenciasDe(array $ids, string $tipo = 'pos'): array
     {
+        return $ids === [] ? [] : $this->calcularInconsistencias($tipo, $ids);
+    }
+
+    private function calcularInconsistencias(string $tipo, ?array $ids = null): array
+    {
+        $facturas = fn () => $ids === null ? $this->facturas($tipo) : $this->facturas($tipo)->whereIn('facturas.id', $ids);
         // Solo los pagos de las facturas del filtro (antes se agrupaban todos los pagos de la
         // historia para unirlos después con las del filtro: mismo resultado, mucho más trabajo).
         $pagos = DB::table('metodos_pago')
             ->select('factura_id', DB::raw('COALESCE(SUM(valor), 0) as pagado'), DB::raw('SUM(CASE WHEN valor IS NULL THEN 1 ELSE 0 END) as nulos'), DB::raw('COUNT(*) as metodos'))
-            ->whereIn('metodos_pago.factura_id', $this->facturas($tipo)->select('facturas.id'))
+            ->whereIn('metodos_pago.factura_id', $facturas()->select('facturas.id'))
             ->groupBy('factura_id');
 
         $resultado = [];
-        foreach ($this->facturas($tipo)->leftJoinSub($pagos, 'p', 'p.factura_id', '=', 'facturas.id')->orderBy('facturas.id') // orden fijo
+        foreach ($facturas()->leftJoinSub($pagos, 'p', 'p.factura_id', '=', 'facturas.id')->orderBy('facturas.id') // orden fijo
             ->get(['facturas.id', 'facturas.monto_total', 'facturas.cambio', 'p.pagado', 'p.nulos', 'p.metodos']) as $f) {
             $total = Dinero::desdeBaseDeDatos($f->monto_total);
             $cambio = Dinero::desdeBaseDeDatos($f->cambio);
