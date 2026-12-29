@@ -1,7 +1,8 @@
-# Rendimiento de consultas (etapa 05.4)
+# Rendimiento (etapa 05.4 y fase 06)
 
 Decisiones de rendimiento que conviene conocer antes de tocar reportes, el
-layout, la exportación o el registro de pedidos. Ninguna usa caché persistente:
+layout, la exportación, el registro de pedidos, los estilos, las imágenes o el
+tiempo real. Ninguna usa caché persistente:
 stock, precios, permisos y saldos se siguen consultando en cada operación.
 
 ## Arranque
@@ -88,6 +89,110 @@ candidata tiene bebidas de petaco y su último estado de preparación
 cargada (vista del pedido). Al guardar se sigue validando con `version()`
 desde la base.
 
+## Estilos: Tailwind compilado con Vite (fase 06)
+
+Ninguna vista carga el CDN de Tailwind ni Google Fonts (lo comprueba
+`RecursosLocalesTest`). Los estilos salen de `npm run build`:
+
+- `resources/css/app.css`: pantallas con `layouts.admin` y el login.
+- `resources/css/checkout.css`: el cobro, que no usa el layout. Solo analiza sus
+  propias fuentes (`source(none)` + `@source`) y tiene radios más grandes.
+- `resources/css/tema.css` (compartido): colores del tema y ajustes para que
+  Tailwind v4 se vea como se veía el CDN (v3): paleta v3 en hex, `shadow`,
+  `rounded`, `ring` por defecto, alturas de línea en rem, preflight de v3,
+  `hover` también en pantallas táctiles, `space-*`/`divide-y` y el estado
+  marcado de casillas de `@tailwindcss/forms`.
+
+Al mantener los estilos:
+
+- Una clase nueva de Tailwind funciona sin más tras `npm run build`. Si usa
+  `space-x-N`/`space-y-N` con un valor que no está en `tema.css`, añádalo a
+  la lista de ese bloque.
+- Las reglas propias de una sola clase dentro de `<style>` en una vista van en
+  `@layer components { ... }`, después del `@vite` del CSS. Fuera de una capa
+  ganarían a todas las utilidades de Tailwind.
+- **Decisión de diseño pendiente:** con el CDN v3 y `app.css` v4 cargados a la
+  vez, los degradados `from-*`/`to-*` de las pantallas admin quedaban
+  transparentes (p. ej. «Nueva Orden», «Registrar Mesa», «Guardar» se ven sin
+  fondo). `app.css` conserva ese aspecto con un bloque comentado; si se quiere el
+  degradado dorado previsto, basta con quitar ese bloque (revisar el contraste del
+  texto `text-on-primary-container`).
+
+## Fuentes e iconos (fase 06)
+
+`resources/css/fuentes.css` declara Inter (OFL, `resources/fonts/inter`, por
+subconjuntos de idioma) y Material Symbols Outlined (Apache 2.0) reducida a los
+iconos usados (`resources/fonts/material-symbols`, 28 KB en lugar de 1,1 MB).
+
+Para usar un icono nuevo:
+
+1. Añada su nombre a `resources/fonts/material-symbols/iconos.txt` (orden
+   alfabético). `RecursosLocalesTest` falla si una vista o script usa un icono
+   que no está en la lista.
+2. Regenere el subconjunto con la lista completa, separada por comas:
+   `https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&icon_names=<lista>&display=block`.
+   Descargue el `.woff2` que indica ese CSS y reemplace
+   `material-symbols-outlined-subconjunto.woff2`.
+3. Los iconos que se eligen en JavaScript (p. ej. `check_circle`, `error`,
+   `warning`) no los detecta la prueba: añádalos a mano.
+
+## Imágenes (fase 06)
+
+- Estáticas: `public/img/optimizadas` tiene versiones al tamaño mostrado de
+  `logo.png` e `icon.png`, el avatar y la imagen del dashboard. Los originales
+  no se tocan: los usan el PDF del alquiler (`DocumentoAlquiler::logoDataUri`),
+  la impresión de caja y el recibo POS.
+- Fotos de productos (Cloudinary): use
+  `App\Support\Imagenes\Cloudinary::url($url, $ancho)` y `::srcset()` en las
+  vistas. Pide a Cloudinary una versión transformada al vuelo; la imagen
+  almacenada no cambia. Las URLs que no son de Cloudinary se usan tal cual.
+- Imágenes de modales y listas largas: `loading="lazy"`.
+
+## Tiempo real (fase 06)
+
+`resources/js/tiempo-real.js` (`window.TiempoReal`) es la única entrada al
+canal privado «pedidos». Pusher y Echo (`echo.js`) solo se descargan en las
+pantallas que llaman a `TiempoReal.suscribir()`: dashboard, mesas, pedido y
+cocina.
+
+- `suscribir(alEvento, { alReconectar })`: una suscripción por página; los
+  eventos repetidos se descartan. `alReconectar` también se llama al conectar
+  por primera vez y al volver con «Atrás».
+- `crearActualizador(tarea)`: agrupa los eventos seguidos (300 ms) y nunca lanza
+  dos peticiones a la vez. `crearOrden()` evita que una respuesta antigua pise
+  una más reciente.
+- Cada pantalla pide solo lo que cambia, con los mismos permisos que la página:
+  `GET /admin/dashboard/mesas`, `GET /admin/mesas/secciones` y
+  `GET /admin/mesas/{id}/pedido/secciones` (409 sin caja abierta). Agregar o
+  modificar productos responde también solo con las secciones del pedido.
+  Las vistas parciales son las mismas que incluye la página completa
+  (`dashboard.partials.mesas`, `admin_mesas.partials.*`, `pedido.partials.*`);
+  `ActualizacionParcialTest` comprueba que coinciden.
+- Una pantalla nueva con tiempo real: incluya sus zonas en un parcial, sirva ese
+  parcial desde una ruta con el mismo permiso y `Cache-Control: no-store`, y
+  suscríbase en `DOMContentLoaded`.
+- Si Pusher no está disponible, las operaciones siguen funcionando
+  (`Notificar` captura el error). Cocina consulta cada 30 s mientras no hay
+  conexión; las demás pantallas se ponen al día al reconectar.
+
+## Despliegue (medido en local, pendiente de aplicar en la fase de infraestructura)
+
+- **OPcache**: sin él cada petición tarda unos 270 ms más (de 2,5 a 4 veces).
+  Comprobar que está activo en Railway.
+- **Cachés de Laravel** (`config:cache`, `route:cache`, `event:cache`,
+  `view:cache`): de 12 a 22 ms menos por petición. Las rutas con closures se
+  cachean sin error. Antes de `config:cache`, pasar
+  `env('CLOUDINARY_URL')` de `Api\ProductoController` a un archivo de
+  `config/` (con la configuración en caché, `env()` fuera de `config/` solo
+  lee variables reales del proceso).
+- **Región**: la aplicación y MySQL están en regiones distintas (unos 150 ms por
+  consulta). Cada consulta de una petición suma ese tiempo; es el factor de mayor
+  peso en producción. Las conexiones persistentes de `config/database.php` se
+  mantienen por ese motivo.
+- **Sesiones**: con `SESSION_DRIVER=database` cada petición lee y escribe la
+  sesión en MySQL (dos viajes más). Evaluar otro almacenamiento solo con
+  autorización (Redis es un servicio adicional).
+
 ## Pendientes conocidos
 
 - Pedidos pendientes con `LOWER(TRIM(COALESCE(estatus,''))) NOT IN (...)`:
@@ -95,4 +200,6 @@ desde la base.
   actual es menor de 2 ms.
 - `Consecutivos`: el máximo histórico tarda unos 35 ms con 40.000 facturas.
   Si el volumen supera unas 200.000, evaluar una marca incremental por id.
-- Promociones vigentes consultadas dos veces en Pedido y Descuentos (1–2 ms).
+- Promociones vigentes consultadas dos veces en Pedido y Descuentos (1–2 ms en
+  local; con la base en otra región, dos viajes más). Unificarlas exige pasar las
+  promociones cargadas por el cálculo de precios: no se cambió en la fase 06.
