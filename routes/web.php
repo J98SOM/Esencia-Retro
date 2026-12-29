@@ -379,12 +379,30 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             'resumenDescuentos' => $factura && ! $mesa->es_admin ? \App\Support\Descuentos\PreciosPromocionales::resumen($items) : null,
             // Clave de idempotencia de la próxima adición (se renueva en cada render)
             'claveAgregar' => (string) Str::uuid(),
+            // Menú del modal «Agregar productos» (pedido.partials.modal-menu). Antes lo cargaba el
+            // layout en todas las páginas; solo se usa aquí. Precio de hoy informativo: el servidor
+            // lo vuelve a calcular al registrar cada unidad.
+            'menuProductos' => $menu = Producto::activos()->orderBy('nombre')->get(),
+            'preciosMenu' => \App\Support\Descuentos\PreciosPromocionales::resolver($menu),
         ];
     };
 
     $renderPedidoHtml = function ($mesaId) use ($datosPedido) {
         return view('pedido.index', $datosPedido(Mesa::findOrFail($mesaId)))->render();
     };
+
+    // Mesas libres para el modal «Nueva orden» (se pide al abrir el modal). Mismas reglas que
+    // tenía el layout: activas, sin pedidos sin pagar, y las administrativas solo con permiso.
+    Route::get('/nueva-orden/mesas', function () {
+        $freeMesas = Mesa::activos()
+            ->whereDoesntHave('facturas', fn ($q) => $q->whereNotIn(DB::raw(EstadoFactura::SQL), EstadoFactura::PAGADA))
+            ->when(! Gate::allows('mesas.administrativas'), fn ($q) => $q->where('es_admin', false))
+            ->orderBy('nombre')->get();
+        $hasActiveCaja = \App\Models\AperturaCaja::where('estado', 'abierta')->exists();
+
+        return response()->view('layouts.partials.mesas-libres', compact('freeMesas', 'hasActiveCaja'))
+            ->header('Cache-Control', 'no-store, private');
+    })->middleware('permiso:pedidos.gestionar')->name('nueva_orden.mesas');
 
     Route::get('/mesas/{id}/pedido', function ($id) use ($datosPedido) {
         if (! TurnoCaja::actual()) {
