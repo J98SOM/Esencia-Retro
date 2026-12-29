@@ -345,6 +345,22 @@ class AlquilerController extends Controller
 
     // ---- Consulta y documentos ----------------------------------------------
 
+    /** Listado JSON paginado de alquileres (API). */
+    public function index()
+    {
+        $facturas = Factura::where('tipo', 'evento')->with(['productos', 'metodosPago'])->orderBy('fecha', 'desc')->paginate(20);
+
+        return response()->json($facturas);
+    }
+
+    /** Eliminación por API: solo facturas de alquiler; ítems uno a uno para devolver inventario. */
+    public function destroy($id)
+    {
+        $deleted = \App\Support\Ventas\EliminarFactura::ejecutar($id, 'evento');
+
+        return response()->json(['deleted' => $deleted], $deleted ? 200 : 404);
+    }
+
     /** Detalle JSON de un alquiler (API): datos, ítems, pagos y estado. */
     public function show($id)
     {

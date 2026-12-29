@@ -2,18 +2,15 @@
 
 use App\Http\Controllers\AlquilerController;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\FacturaPosController;
 use App\Http\Controllers\Api\InventarioController;
 use App\Http\Controllers\Api\MesaController;
 use App\Http\Controllers\Api\ProductoController;
 use App\Http\Controllers\Api\RoleController;
 use App\Http\Controllers\Api\KitchenController;
+use App\Http\Controllers\Api\TiempoRealController;
 use App\Http\Controllers\CajaController;
 use App\Http\Controllers\DescuentoController;
-use App\Models\Factura;
-use App\Models\RealtimeEvent;
-use App\Support\AccesoTiempoReal;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
 
 // Registro público eliminado: las cuentas solo se crean desde la administración (POST /api/users o /admin/users).
@@ -22,54 +19,7 @@ Route::post('/login', [AuthController::class, 'login'])->middleware(['throttle:l
 // Server-Sent Events stream. Autenticación con auth:sanctum (cookie de sesión del
 // mismo origen o cabecera Authorization: Bearer). Ya NO se acepta el token en la
 // URL (?token=...), porque quedaba expuesto en logs, historial y cabeceras Referer.
-Route::get('/realtime/stream', function (Request $request) {
-    $visibles = AccesoTiempoReal::eventosVisibles($request->user());
-
-    $afterId = (int) $request->integer('after_id', 0);
-    $mesaId = $request->integer('mesa_id') ?: null;
-    $eventKey = $request->string('event_key')->trim()->toString();
-
-    return response()->stream(function () use ($visibles, $afterId, $mesaId, $eventKey): void {
-        ignore_user_abort(true);
-        set_time_limit(0);
-
-        echo "retry: 3000\n\n";
-        @ob_flush();
-        @flush();
-
-        $lastId = $afterId;
-
-        while (! connection_aborted()) {
-            $events = (clone $visibles)
-                ->when($lastId > 0, fn ($query) => $query->where('id', '>', $lastId))
-                ->when($mesaId, fn ($query) => $query->where('mesa_id', $mesaId))
-                ->when($eventKey !== '', fn ($query) => $query->where('event_key', $eventKey))
-                ->orderBy('id')
-                ->limit(50)
-                ->get();
-
-            foreach ($events as $event) {
-                $lastId = $event->id;
-                echo 'id: '.$event->id."\n";
-                echo 'event: '.$event->event_key."\n";
-                echo 'data: '.json_encode($event->toRealtimeArray(), JSON_UNESCAPED_UNICODE)."\n\n";
-            }
-
-            if ($events->isEmpty()) {
-                echo ": ping\n\n";
-            }
-
-            @ob_flush();
-            @flush();
-            sleep(2);
-        }
-    }, 200, [
-        'Content-Type' => 'text/event-stream',
-        'Cache-Control' => 'no-cache, no-transform',
-        'Connection' => 'keep-alive',
-        'X-Accel-Buffering' => 'no',
-    ]);
-})->middleware(['auth:sanctum', 'permiso:realtime.ver'])->name('api.realtime.stream');
+Route::get('/realtime/stream', [TiempoRealController::class, 'stream'])->middleware(['auth:sanctum', 'permiso:realtime.ver'])->name('api.realtime.stream');
 
 Route::middleware('auth:sanctum')->group(function () {
     // Auth routes (cualquier usuario autenticado)
@@ -142,11 +92,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Alquiler API endpoints (JSON) for frontend (solo administración)
     Route::middleware('permiso:alquiler.gestionar')->group(function () {
-        Route::get('/alquiler', function () {
-            $facturas = Factura::where('tipo', 'evento')->with(['productos', 'metodosPago'])->orderBy('fecha', 'desc')->paginate(20);
-
-            return response()->json($facturas);
-        })->name('api.alquiler.index');
+        Route::get('/alquiler', [AlquilerController::class, 'index'])->name('api.alquiler.index');
 
         // Solo facturas tipo "evento" (un id POS responde 404), con estado y pagos
         Route::get('/alquiler/{id}', [AlquilerController::class, 'show'])->whereNumber('id')->name('api.alquiler.show');
@@ -155,12 +101,8 @@ Route::middleware('auth:sanctum')->group(function () {
         // Use existing controller methods (they already accept JSON payloads and return JSON)
         Route::post('/alquiler', [AlquilerController::class, 'store'])->name('api.alquiler.store');
         Route::put('/alquiler/{id}', [AlquilerController::class, 'update'])->name('api.alquiler.update');
-        Route::delete('/alquiler/{id}', function ($id) {
-            // Solo facturas de alquiler; ítems uno a uno para devolver inventario
-            $deleted = \App\Support\Ventas\EliminarFactura::ejecutar($id, 'evento');
-
-            return response()->json(['deleted' => $deleted], $deleted ? 200 : 404);
-        })->name('api.alquiler.delete');
+        // Solo facturas de alquiler; ítems uno a uno para devolver inventario
+        Route::delete('/alquiler/{id}', [AlquilerController::class, 'destroy'])->name('api.alquiler.delete');
 
         // PDF download via controller (returns binary/pdf)
         Route::get('/alquiler/{id}/pdf', [AlquilerController::class, 'pdf'])->name('api.alquiler.pdf');
@@ -169,23 +111,9 @@ Route::middleware('auth:sanctum')->group(function () {
     // Caja endpoints (POS) - separate behavior from alquiler. Solo facturas tipo "pos".
     // Alcance central de facturas POS (App\Support\AccesoFacturas): sin mesas
     // administrativas sin permiso; cocina solo ve las del turno de caja abierto.
-    $facturasPosVisibles = fn () => \App\Support\AccesoFacturas::posVisibles();
-
-    Route::middleware('permiso:facturas_pos.ver')->group(function () use ($facturasPosVisibles) {
-        Route::get('/caja', function () use ($facturasPosVisibles) {
-            $facturas = $facturasPosVisibles()->with(['productos', 'metodosPago'])->orderBy('fecha', 'desc')->paginate(20);
-
-            return response()->json($facturas);
-        })->name('api.caja.index');
-
-        Route::get('/caja/{id}', function ($id) use ($facturasPosVisibles) {
-            $factura = $facturasPosVisibles()->with(['productos', 'metodosPago'])->find($id);
-            if (! $factura) {
-                return response()->json(['message' => 'Factura no encontrada'], 404);
-            }
-
-            return response()->json($factura);
-        })->name('api.caja.show');
+    Route::middleware('permiso:facturas_pos.ver')->group(function () {
+        Route::get('/caja', [FacturaPosController::class, 'index'])->name('api.caja.index');
+        Route::get('/caja/{id}', [FacturaPosController::class, 'show'])->name('api.caja.show');
     });
 
     Route::middleware('permiso:caja.operar')->group(function () {
@@ -193,29 +121,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/caja/{id}', [CajaController::class, 'update'])->name('api.caja.update');
     });
 
-    Route::delete('/caja/{id}', function ($id) {
-        // Solo pedidos POS pendientes (las pagadas → 409); devuelve inventario
-        $deleted = \App\Support\Ventas\EliminarFactura::ejecutar($id, 'pos');
+    // Solo pedidos POS pendientes (las pagadas → 409); devuelve inventario
+    Route::delete('/caja/{id}', [FacturaPosController::class, 'destroy'])->middleware('permiso:facturas.eliminar')->name('api.caja.delete');
 
-        return response()->json(['deleted' => $deleted], $deleted ? 200 : 404);
-    })->middleware('permiso:facturas.eliminar')->name('api.caja.delete');
-
-    Route::get('/realtime/events', function (Request $request) {
-        $afterId = $request->integer('after_id') ?: 0;
-        $mesaId = $request->integer('mesa_id') ?: null;
-        $eventKey = $request->string('event_key')->trim()->toString();
-
-        $events = AccesoTiempoReal::eventosVisibles($request->user())
-            ->when($afterId > 0, fn ($query) => $query->where('id', '>', $afterId))
-            ->when($mesaId, fn ($query) => $query->where('mesa_id', $mesaId))
-            ->when($eventKey !== '', fn ($query) => $query->where('event_key', $eventKey))
-            ->orderBy('id')
-            ->limit(200)
-            ->get();
-
-        return response()->json([
-            'data' => $events->map(fn (RealtimeEvent $event) => $event->toRealtimeArray())->values(),
-            'last_id' => $events->last()?->id,
-        ]);
-    })->middleware('permiso:realtime.ver')->name('api.realtime.events');
+    Route::get('/realtime/events', [TiempoRealController::class, 'eventos'])->middleware('permiso:realtime.ver')->name('api.realtime.events');
 });
