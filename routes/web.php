@@ -775,7 +775,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
 
     // CRUD de Usuarios (Web)
     Route::get('/users', function () {
-        $users = User::with('role')->get();
+        $users = User::with('rol')->get(); // la vista usa $u->rol (antes se precargaba 'role' y había una consulta por usuario)
         $roles = Role::all();
         return view('users.index', compact('users', 'roles'));
     })->middleware('permiso:usuarios.administrar')->name('users');

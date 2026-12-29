@@ -134,7 +134,7 @@
                                             'cantidad' => (int) $item->cantidad,
                                             'estado' => $estadoPrep,
                                             'fija' => $petacoFijo,
-                                            'version' => \App\Support\Ventas\EdicionPetaco::version($item),
+                                            'version' => \App\Support\Ventas\EdicionPetaco::versionCargada($item),
                                             'componentes' => $item->petacoItems->sortBy('id')->values()->map(fn ($pi) => ['id' => $pi->id, 'producto_id' => $pi->producto_id, 'cantidad' => $pi->cantidad, 'nombre' => $pi->producto->nombre ?? 'Bebida']),
                                         ];
                                     @endphp
