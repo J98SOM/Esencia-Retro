@@ -951,8 +951,8 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             throw $e;
         }
         $lote = function (array $idsLote) use ($reporte) {
-            $filas = $reporte->facturas()
-                ->whereIn('facturas.id', $idsLote)
+            // Los ids salieron del filtro en esta misma instantánea: se buscan por clave primaria
+            $filas = $reporte->facturasPorId($idsLote)
                 ->leftJoin('mesas', 'mesas.id', '=', 'facturas.mesa_id')
                 ->leftJoin('users as tomador', 'tomador.id', '=', 'facturas.creado_por')
                 ->leftJoin('users as cajero', 'cajero.id', '=', 'facturas.cobrado_por')

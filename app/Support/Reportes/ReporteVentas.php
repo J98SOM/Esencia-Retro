@@ -150,6 +150,21 @@ final class ReporteVentas
         throw ValidationException::withMessages([$campo => 'Fecha inválida.']);
     }
 
+    /**
+     * Facturas indicadas por id, del tipo y pagadas (sin repetir el filtro de periodo).
+     * Para lotes de ids que ya salieron de facturas() en la misma transacción: buscar por
+     * clave primaria evita recorrer el rango de fechas completo en cada lote.
+     *
+     * @param  array<int, int>  $ids
+     */
+    public function facturasPorId(array $ids, string $tipo = 'pos'): Builder
+    {
+        return DB::table('facturas')
+            ->whereIn('facturas.id', $ids)
+            ->where('facturas.tipo', $tipo)
+            ->whereIn(DB::raw(EstadoFactura::SQL_FACTURAS), EstadoFactura::PAGADA);
+    }
+
     /** Facturas del tipo indicado, pagadas, dentro del filtro. */
     public function facturas(string $tipo = 'pos'): Builder
     {
@@ -534,8 +549,9 @@ final class ReporteVentas
     }
 
     /**
-     * Las mismas observaciones que inconsistencias(), solo para las facturas indicadas
-     * del filtro (exportación por lotes: no se carga el mapa de todo el periodo).
+     * Las mismas observaciones que inconsistencias(), solo para las facturas indicadas,
+     * que deben haber salido de facturas() en la misma transacción (exportación por lotes:
+     * no se carga el mapa de todo el periodo).
      *
      * @param  array<int, int>  $ids
      * @return array<int, string>
@@ -547,12 +563,12 @@ final class ReporteVentas
 
     private function calcularInconsistencias(string $tipo, ?array $ids = null): array
     {
-        $facturas = fn () => $ids === null ? $this->facturas($tipo) : $this->facturas($tipo)->whereIn('facturas.id', $ids);
+        $facturas = fn () => $ids === null ? $this->facturas($tipo) : $this->facturasPorId($ids, $tipo);
         // Solo los pagos de las facturas del filtro (antes se agrupaban todos los pagos de la
         // historia para unirlos después con las del filtro: mismo resultado, mucho más trabajo).
         $pagos = DB::table('metodos_pago')
             ->select('factura_id', DB::raw('COALESCE(SUM(valor), 0) as pagado'), DB::raw('SUM(CASE WHEN valor IS NULL THEN 1 ELSE 0 END) as nulos'), DB::raw('COUNT(*) as metodos'))
-            ->whereIn('metodos_pago.factura_id', $facturas()->select('facturas.id'))
+            ->whereIn('metodos_pago.factura_id', $ids ?? $facturas()->select('facturas.id'))
             ->groupBy('factura_id');
 
         $resultado = [];
