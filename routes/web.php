@@ -124,7 +124,7 @@ Route::prefix('admin')->name('admin.')->middleware('auth')->group(function () {
             // sumaba por la columna "fecha" e incluía alquileres, y el producto
             // más vendido contaba pedidos pendientes y alquileres de todo el historial.
             $reporteHoy = \App\Support\Reportes\ReporteVentas::desdeRequest(new Request(['periodo' => 'diario']));
-            $ventasDia = $reporteHoy->resumen()['ventas'] / 100;
+            $ventasDia = $reporteHoy->ventas() / 100; // solo el total: una consulta (antes el resumen completo, tres)
             $topProductoObj = $reporteHoy->productos()->first();
             $topProducto = $topProductoObj->nombre ?? 'Ninguno';
             $topProductoQty = $topProductoObj ? (int) $topProductoObj->total_qty : 0;

@@ -58,6 +58,19 @@ final class ReporteVentas
 
     public const PERIODOS = ['diario', 'semanal', 'mensual', 'anual'];
 
+    /**
+     * Resultados ya calculados para este filtro (etapa 05.4). Un reporte se crea
+     * para una petición con un filtro fijo: descuentos(), categorias() y
+     * calidadDatos() reutilizan resumen(), productos() e inconsistencias() en lugar
+     * de repetir sus consultas. No es caché persistente: vive lo que vive el objeto.
+     */
+    private ?array $resumenCalculado = null;
+
+    private ?\Illuminate\Support\Collection $productosCalculados = null;
+
+    /** @var array<string, array<int, string>> por tipo de factura */
+    private array $inconsistenciasCalculadas = [];
+
     private function __construct(
         public readonly string $periodo,
         public readonly ?CarbonImmutable $desde,
@@ -161,6 +174,25 @@ final class ReporteVentas
      *   efectivo_recibido:int, cambio:int, efectivo_neto:int, tarjeta:int, qr:int, total_metodos:int}
      */
     public function resumen(): array
+    {
+        return $this->resumenCalculado ??= $this->calcularResumen();
+    }
+
+    /**
+     * Solo las ventas POS del filtro, en centavos (la misma cifra que resumen()['ventas']).
+     * Para el dashboard, que no necesita métodos de pago ni productos: una consulta en
+     * lugar de las tres del resumen completo.
+     */
+    public function ventas(): int
+    {
+        if ($this->resumenCalculado !== null) {
+            return $this->resumenCalculado['ventas'];
+        }
+
+        return Dinero::desdeBaseDeDatos($this->facturas()->selectRaw('COALESCE(SUM(facturas.monto_total), 0) as total')->value('total'));
+    }
+
+    private function calcularResumen(): array
     {
         $fila = $this->facturas()
             ->selectRaw('COALESCE(SUM(facturas.monto_total), 0) as total, COALESCE(SUM(facturas.cambio), 0) as cambio, COUNT(*) as pedidos')
@@ -324,6 +356,11 @@ final class ReporteVentas
     /** Productos vendidos (POS) con cantidad e ingreso en centavos. */
     public function productos(): \Illuminate\Support\Collection
     {
+        return $this->productosCalculados ??= $this->calcularProductos();
+    }
+
+    private function calcularProductos(): \Illuminate\Support\Collection
+    {
         return $this->facturas()
             ->join('productosxfactura', 'productosxfactura.factura_id', '=', 'facturas.id')
             ->leftJoin('productos', 'productos.id', '=', 'productosxfactura.producto_id')
@@ -456,6 +493,11 @@ final class ReporteVentas
      * @return array<int, string> factura_id => descripción
      */
     public function inconsistencias(string $tipo = 'pos'): array
+    {
+        return $this->inconsistenciasCalculadas[$tipo] ??= $this->calcularInconsistencias($tipo);
+    }
+
+    private function calcularInconsistencias(string $tipo): array
     {
         $pagos = DB::table('metodos_pago')
             ->select('factura_id', DB::raw('COALESCE(SUM(valor), 0) as pagado'), DB::raw('SUM(CASE WHEN valor IS NULL THEN 1 ELSE 0 END) as nulos'), DB::raw('COUNT(*) as metodos'))
