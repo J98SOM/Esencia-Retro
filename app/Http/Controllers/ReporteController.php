@@ -145,7 +145,7 @@ class ReporteController extends Controller
                     foreach ($idsLote as $idFactura) {
                         $f = $facturas[$idFactura];
                         $p = $pagos[$f->id] ?? [];
-                        $efectivo = $p['efectivo'] ?? 0;
+                        $efectivo = $p[MetodosPago::EFECTIVO] ?? 0;
                         $cambio = Dinero::desdeBaseDeDatos($f->cambio);
                         fputcsv($file, array_map([$R, 'celdaCsv'], [
                             $f->id,
@@ -162,8 +162,8 @@ class ReporteController extends Controller
                             $dec($efectivo),
                             $dec($cambio),
                             $dec($efectivo - $cambio),
-                            $dec($p['tarjeta'] ?? 0),
-                            $dec($p['qr'] ?? 0),
+                            $dec($p[MetodosPago::TARJETA] ?? 0),
+                            $dec($p[MetodosPago::QR] ?? 0),
                             $f->tomado_por ?? $R::NO_DISPONIBLE,
                             $f->cobrado_por_nombre ?? $R::NO_DISPONIBLE,
                             $inconsistencias[$f->id] ?? '',
