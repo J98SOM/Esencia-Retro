@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Producto;
 use App\Support\Catalogo\Catalogo;
 use App\Support\Catalogo\ValidacionProducto;
+use App\Support\CloudinaryHelper;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -39,14 +40,10 @@ class ProductoController extends Controller
 
         try {
             if ($request->hasFile('imagen')) {
-                $upload = $this->uploadToCloudinary($request->file('imagen'));
-                if ($upload && isset($upload['secure_url'])) {
-                    $data['imagen_url'] = $upload['secure_url'];
-                    $data['imagen_public_id'] = $upload['public_id'] ?? null;
-                } else {
-                    $data['imagen_url'] = $this->storeLocalImage($request->file('imagen'));
-                    $data['imagen_public_id'] = null;
-                }
+                // Cloudinary o, sin configuración o si falla, almacenamiento local
+                $subida = CloudinaryHelper::upload($request->file('imagen'));
+                $data['imagen_url'] = $subida['secure_url'];
+                $data['imagen_public_id'] = $subida['public_id'];
             }
 
             $producto = Producto::create([
@@ -80,18 +77,14 @@ class ProductoController extends Controller
 
         try {
             if ($request->hasFile('imagen')) {
-                // delete old image if present
+                // La API solo elimina la imagen anterior si está en Cloudinary (un archivo
+                // local anterior se conserva, a diferencia de la pantalla de productos)
                 if ($producto->imagen_public_id) {
-                    $this->deleteFromCloudinary($producto->imagen_public_id);
+                    CloudinaryHelper::delete($producto->imagen_public_id);
                 }
-                $upload = $this->uploadToCloudinary($request->file('imagen'));
-                if ($upload && isset($upload['secure_url'])) {
-                    $data['imagen_url'] = $upload['secure_url'];
-                    $data['imagen_public_id'] = $upload['public_id'] ?? null;
-                } else {
-                    $data['imagen_url'] = $this->storeLocalImage($request->file('imagen'));
-                    $data['imagen_public_id'] = null;
-                }
+                $subida = CloudinaryHelper::upload($request->file('imagen'));
+                $data['imagen_url'] = $subida['secure_url'];
+                $data['imagen_public_id'] = $subida['public_id'];
             }
 
             $producto->update([
@@ -116,7 +109,7 @@ class ProductoController extends Controller
         $resultado = Catalogo::eliminarProducto($producto->id);
         try {
             if ($resultado === Catalogo::ELIMINADO) {
-                $this->deleteStoredImage($producto);
+                CloudinaryHelper::deleteProductImage($producto);
             }
 
             return response()->json(['message' => Catalogo::mensaje($resultado, 'producto'), 'resultado' => $resultado]);
@@ -136,148 +129,5 @@ class ProductoController extends Controller
         return $request->boolean('incluir_archivados') && Gate::allows('productos.administrar')
             ? Producto::query()
             : Producto::activos();
-    }
-
-    protected function uploadToCloudinary($file)
-    {
-        $cloudinary = $this->cloudinaryConfig();
-        if (! $cloudinary) {
-            return null;
-        }
-
-        try {
-            $apiKey = $cloudinary['api_key'];
-            $apiSecret = $cloudinary['api_secret'];
-            $cloudName = $cloudinary['cloud_name'];
-
-            $timestamp = time();
-            $signature = sha1('timestamp='.$timestamp.$apiSecret);
-
-            $url = "https://api.cloudinary.com/v1_1/{$cloudName}/image/upload";
-
-            $post = [
-                'api_key' => $apiKey,
-                'timestamp' => $timestamp,
-                'signature' => $signature,
-            ];
-
-            $curlFile = curl_file_create($file->getRealPath(), $file->getMimeType(), $file->getClientOriginalName());
-            $post['file'] = $curlFile;
-
-            $ch = curl_init();
-            curl_setopt($ch, CURLOPT_URL, $url);
-            curl_setopt($ch, CURLOPT_POST, true);
-            curl_setopt($ch, CURLOPT_POSTFIELDS, $post);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            $result = curl_exec($ch);
-            $err = curl_error($ch);
-            curl_close($ch);
-
-            if ($err) {
-                Log::error('Cloudinary upload curl error: '.$err);
-
-                return null;
-            }
-
-            $decoded = json_decode($result, true);
-
-            return $decoded;
-        } catch (\Exception $e) {
-            Log::error('Cloudinary upload error: '.$e->getMessage());
-
-            return null;
-        }
-    }
-
-    protected function deleteFromCloudinary($publicId)
-    {
-        $cloudinary = $this->cloudinaryConfig();
-        if (! $cloudinary) {
-            return false;
-        }
-
-        $apiKey = $cloudinary['api_key'];
-        $apiSecret = $cloudinary['api_secret'];
-        $cloudName = $cloudinary['cloud_name'];
-
-        // Admin delete: use HTTP DELETE to resources endpoint with basic auth
-        $url = "https://api.cloudinary.com/v1_1/{$cloudName}/resources/image/upload";
-        $query = http_build_query(['public_ids' => [$publicId]]);
-
-        $ch = curl_init();
-        curl_setopt($ch, CURLOPT_URL, $url.'?'.$query);
-        curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'DELETE');
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_USERPWD, $apiKey.':'.$apiSecret);
-        $result = curl_exec($ch);
-        $err = curl_error($ch);
-        curl_close($ch);
-
-        if ($err) {
-            Log::error('Cloudinary delete curl error: '.$err);
-
-            return false;
-        }
-
-        return true;
-    }
-
-    protected function deleteStoredImage(Producto $producto): void
-    {
-        if ($producto->imagen_public_id) {
-            $this->deleteFromCloudinary($producto->imagen_public_id);
-
-            return;
-        }
-
-        if (! $producto->imagen_url) {
-            return;
-        }
-
-        $path = parse_url($producto->imagen_url, PHP_URL_PATH);
-        if (! $path) {
-            return;
-        }
-
-        if (str_starts_with($path, '/img/productos/')) {
-            $fullPath = public_path(ltrim($path, '/'));
-            if (is_file($fullPath)) {
-                unlink($fullPath);
-            }
-        }
-    }
-
-    protected function storeLocalImage($file): string
-    {
-        $directory = public_path('img/productos');
-
-        if (! is_dir($directory)) {
-            mkdir($directory, 0755, true);
-        }
-
-        $filename = uniqid('producto_', true).'_'.$file->getClientOriginalName();
-        $file->move($directory, $filename);
-
-        return '/img/productos/'.$filename;
-    }
-
-    protected function cloudinaryConfig(): ?array
-    {
-        $url = env('CLOUDINARY_URL');
-
-        if (! is_string($url) || $url === '') {
-            return null;
-        }
-
-        $pattern = '/^cloudinary:\/\/([^:]+):([^@]+)@([^\/]+)$/';
-        if (! preg_match($pattern, $url, $matches)) {
-            return null;
-        }
-
-        return [
-            'api_key' => rawurldecode($matches[1]),
-            'api_secret' => rawurldecode($matches[2]),
-            'cloud_name' => rawurldecode($matches[3]),
-        ];
     }
 }
