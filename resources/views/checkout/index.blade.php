@@ -4,7 +4,7 @@
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
     <title>Checkout - Esencia Retro</title>
-    <link rel="icon" type="image/png" href="{{ asset('img/icon.png') }}">
+    <link rel="icon" type="image/png" href="{{ asset('img/optimizadas/icon-64.png') }}">
     {{-- Recibos POS: ancho de rollo preferido (58/80 mm) y apertura segura de la ventana --}}
     @vite(['resources/js/pos-printer.js', 'resources/js/cobros-pendientes.js', 'resources/js/dialogo.js'])
     @vite('resources/css/checkout.css')
@@ -61,7 +61,7 @@
                 <span class="material-symbols-outlined text-base">arrow_back</span>
             </a>
             <div class="flex items-center gap-3">
-                <img src="{{ asset('img/icon.png') }}" class="w-8 h-8 mix-blend-screen" alt="App Icon">
+                <img src="{{ asset('img/optimizadas/icon-96.webp') }}" class="w-8 h-8 mix-blend-screen" alt="App Icon">
                 <div class="flex flex-col">
                     <span class="text-xs font-black text-primary uppercase tracking-[0.2em] mb-0.5">Esencia Retro • Orden #{{ $factura->numero_orden ?? 'Pendiente' }}</span>
                     <span class="text-sm font-semibold text-white/90">Volver a Pedido</span>
@@ -252,7 +252,7 @@
                                 <td class="py-4 font-bold text-white flex items-center gap-3">
                                     @if($prod && $prod->imagen_url)
                                         <div class="w-10 h-10 rounded-md bg-surface-container-highest overflow-hidden">
-                                            <img src="{{ $prod->imagen_url }}" class="w-full h-full object-cover">
+                                            <img src="{{ \App\Support\Imagenes\Cloudinary::url($prod->imagen_url, 120) }}" loading="lazy" decoding="async" class="w-full h-full object-cover">
                                         </div>
                                     @endif
                                     {{ $prod->nombre ?? $item->descripcion }}

@@ -72,7 +72,8 @@
                 <div class="product-item-card group relative overflow-hidden rounded-xl bg-surface-container-low p-4 transition-all hover:bg-surface-container-high" data-categoria="{{ $p->categoria }}" data-nombre="{{ strtolower($p->nombre) }}">
                     <div class="aspect-square rounded-lg overflow-hidden mb-4 relative bg-surface-container-highest">
                         @if($p->imagen_url)
-                            <img src="{{ $p->imagen_url }}" alt="{{ $p->nombre }}" class="w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-110" />
+                            {{-- Fase 06: tamaño de entrega acorde a la tarjeta (Cloudinary) y carga diferida fuera de la primera fila --}}
+                            <img src="{{ \App\Support\Imagenes\Cloudinary::url($p->imagen_url, 400) }}" srcset="{{ \App\Support\Imagenes\Cloudinary::srcset($p->imagen_url, [200, 400, 600]) }}" sizes="(min-width: 1280px) 20vw, (min-width: 1024px) 25vw, (min-width: 640px) 33vw, 50vw" loading="{{ $loop->index < 10 ? 'eager' : 'lazy' }}" decoding="async" alt="{{ $p->nombre }}" class="w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-110" />
                         @else
                             <div class="w-full h-full flex items-center justify-center text-on-surface-variant">Sin imagen</div>
                         @endif

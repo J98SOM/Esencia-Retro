@@ -60,7 +60,7 @@
             <div class="flex items-center gap-5 p-6 border-b md:border-b-0 md:border-r border-white/10">
                 <div class="w-24 h-24 min-w-[96px] rounded-xl overflow-hidden border border-primary/20 bg-black
                             flex items-center justify-center">
-                    <img src="{{ asset('img/logo.png') }}" alt="Esencia Retro"
+                    <img src="{{ asset('img/optimizadas/logo-612.webp') }}" alt="Esencia Retro"
                          class="w-full h-full object-contain mix-blend-screen p-1">
                 </div>
                 <div class="space-y-1">

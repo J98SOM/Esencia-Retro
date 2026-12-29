@@ -10,8 +10,8 @@
     </button>
 
     <div class="px-6 mb-0 -mt-2 text-center flex flex-col items-center min-h-[100px] justify-center relative">
-        <img id="sidebar-logo" src="{{ asset('img/logo.png') }}" alt="Esencia Retro Logo" class="w-56 h-auto mix-blend-screen opacity-100 object-contain -mb-6 transition-all duration-300">
-        <img id="sidebar-icon" src="{{ asset('img/icon.png') }}" alt="Esencia Icon" class="w-10 h-auto mix-blend-screen opacity-100 object-contain absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 hidden transition-all">
+        <img id="sidebar-logo" src="{{ asset('img/optimizadas/logo-612.webp') }}" alt="Esencia Retro Logo" class="w-56 h-auto mix-blend-screen opacity-100 object-contain -mb-6 transition-all duration-300">
+        <img id="sidebar-icon" src="{{ asset('img/optimizadas/icon-96.webp') }}" alt="Esencia Icon" class="w-10 h-auto mix-blend-screen opacity-100 object-contain absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 hidden transition-all">
     </div>
     
     <nav class="flex-1 px-4 space-y-2 mt-4 overflow-y-auto custom-scrollbar overflow-x-hidden">
@@ -152,7 +152,7 @@
 
         <div class="nav-link px-4 py-3 flex items-center mb-6 cursor-pointer hover:bg-white/5 rounded-xl transition-all overflow-hidden" onclick="openModal('modal-profile')">
             <div class="w-10 h-10 min-w-[40px] rounded-full bg-surface-container-highest flex items-center justify-center border border-white/10 overflow-hidden mr-3">
-                <img class="w-full h-full object-cover" src="https://lh3.googleusercontent.com/aida-public/AB6AXuCiWenezqJGbD-1rlSh8Is3huor8fZxWZLXx3y1f9a9228ZWoq_mtHho3gXIPj4ssTtBWFIbYpYNH3Dd1P6GFV8jKd3ieKk7oWUP1EZauBfRGLv2b75v0aqlS4tkgPga-ISdrxYZ5PKQQgqkNq6Rkwzj6xARv3r09m8_tcR0OlRG4dnve3aGcpcepAINAsNgglD61KbQ_SYlkfogXTf4LEBGo_caiaVksVMNHv1ar1HblEJlraXJhRw-tq9Jp-T4lPGhucnStjGiYY4" alt="Operator"/>
+                <img class="w-full h-full object-cover" src="{{ asset('img/optimizadas/avatar-operador-96.webp') }}" alt="Operator"/>
             </div>
             <div class="sidebar-text opacity-100 transition-opacity">
                 <p id="sidebar-profile-name" class="text-xs font-bold text-white whitespace-nowrap">{{ $user->name ?? 'Usuario' }}</p>

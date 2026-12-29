@@ -185,7 +185,7 @@
 
             <!-- Featured Image Card -->
             <div class="mt-8 rounded-2xl overflow-hidden relative h-48 group">
-                <img src="https://lh3.googleusercontent.com/aida-public/AB6AXuAlaPz2HboCnCS6DwFpP5ZuesEFktCHSP2T5niDK7cz7wCPo0nnJIyGhYWJcowKXQPZ7I8zdRA-HePPyRjf4kpSpzpwtpD9sW0bOCpRqtmRZyZ2j2wPcVRNkjwWbu5BtLEDJ7ZMAv6gSf8cAsddY9PwzDFQQU8-8dl66iqoS6RFjmucntgEOWUa1hS1EuZKiOTy9S2W8Q4dvRFn-71jnK2YioInW6L0vfQvmcwJYdVsgZtXZAartT0SnSxrrPc3OeMUNPziddqfga2T" 
+                <img src="{{ asset('img/optimizadas/ambiente-principal-512.webp') }}" loading="lazy" decoding="async" 
                      alt="Interior" 
                      class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-1000"/>
                 <div class="absolute inset-0 bg-gradient-to-t from-background via-background/40 to-transparent p-8 flex flex-col justify-end">

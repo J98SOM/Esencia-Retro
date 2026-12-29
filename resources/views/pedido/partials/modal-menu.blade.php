@@ -22,7 +22,7 @@
                     <div class="product-card group relative overflow-hidden rounded-xl bg-surface-container-low p-5 md:p-6 transition-all hover:bg-surface-container-high flex flex-col justify-between gap-4 border border-amber-500/20" data-name="{{ strtolower($p->nombre) }}">
                         <div class="flex flex-col md:flex-row items-start gap-4 w-full">
                             <div class="w-full md:w-28 h-36 md:h-28 rounded-lg overflow-hidden bg-surface-container-highest flex items-center justify-center flex-shrink-0">
-                                <img src="{{ $p->imagen_url ?? '' }}" class="w-full h-full object-cover" onerror="this.style.display='none'" />
+                                <img src="{{ \App\Support\Imagenes\Cloudinary::url($p->imagen_url, 320) ?? '' }}" srcset="{{ \App\Support\Imagenes\Cloudinary::srcset($p->imagen_url, [160, 320, 640]) }}" sizes="(min-width: 768px) 112px, 100vw" loading="lazy" decoding="async" class="w-full h-full object-cover" onerror="this.style.display='none'" />
                             </div>
                             <div class="flex-1 min-w-0 flex flex-col justify-between relative w-full h-full">
                                 <div>
@@ -51,7 +51,7 @@
                 @else
                     <div class="product-card group relative overflow-hidden rounded-xl bg-surface-container-low p-5 md:p-6 transition-all hover:bg-surface-container-high flex flex-col md:flex-row items-start gap-4" data-name="{{ strtolower($p->nombre) }}">
                         <div class="w-full md:w-28 h-36 md:h-28 rounded-lg overflow-hidden bg-surface-container-highest flex items-center justify-center flex-shrink-0">
-                            <img src="{{ $p->imagen_url ?? '' }}" class="w-full h-full object-cover" onerror="this.style.display='none'" />
+                            <img src="{{ \App\Support\Imagenes\Cloudinary::url($p->imagen_url, 320) ?? '' }}" srcset="{{ \App\Support\Imagenes\Cloudinary::srcset($p->imagen_url, [160, 320, 640]) }}" sizes="(min-width: 768px) 112px, 100vw" loading="lazy" decoding="async" class="w-full h-full object-cover" onerror="this.style.display='none'" />
                         </div>
                         <div class="flex-1 min-w-0 flex flex-col justify-between relative">
                             <div>

@@ -5,7 +5,7 @@
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>@yield('title', 'Esencia Retro - Command Center')</title>
-    <link rel="icon" type="image/png" href="{{ asset('img/icon.png') }}">
+    <link rel="icon" type="image/png" href="{{ asset('img/optimizadas/icon-64.png') }}">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
     @stack('styles')
     <style>
@@ -60,7 +60,7 @@
         <!-- Mobile Header Toggle (Only visible on small screens) -->
         <div class="md:hidden flex items-center justify-between p-4 bg-[#050505] border-b border-white/5 sticky top-0 z-40">
             <div class="flex items-center gap-3">
-                <img src="{{ asset('img/icon.png') }}" class="w-8 h-8 mix-blend-screen" alt="App Icon">
+                <img src="{{ asset('img/optimizadas/icon-96.webp') }}" class="w-8 h-8 mix-blend-screen" alt="App Icon">
                 <span class="font-bold text-white text-sm tracking-widest">ESENCIA RETRO</span>
             </div>
             <button onclick="toggleMobileMenu()" class="text-white hover:text-primary transition-colors p-2 bg-white/5 rounded-lg border border-white/10">
@@ -144,7 +144,7 @@
         <div id="modal-profile" class="modal-content hidden bg-surface-container-low border border-white/10 p-6 rounded-3xl w-full max-w-sm absolute bottom-24 left-6 shadow-2xl transform scale-95 transition-transform duration-300">
             <div class="flex items-center mb-6 border-b border-white/10 pb-4">
                 <div class="w-12 h-12 rounded-full bg-surface-container-highest flex items-center justify-center border border-white/10 overflow-hidden mr-4">
-                    <img class="w-full h-full object-cover" src="https://lh3.googleusercontent.com/aida-public/AB6AXuCiWenezqJGbD-1rlSh8Is3huor8fZxWZLXx3y1f9a9228ZWoq_mtHho3gXIPj4ssTtBWFIbYpYNH3Dd1P6GFV8jKd3ieKk7oWUP1EZauBfRGLv2b75v0aqlS4tkgPga-ISdrxYZ5PKQQgqkNq6Rkwzj6xARv3r09m8_tcR0OlRG4dnve3aGcpcepAINAsNgglD61KbQ_SYlkfogXTf4LEBGo_caiaVksVMNHv1ar1HblEJlraXJhRw-tq9Jp-T4lPGhucnStjGiYY4" alt="Operator"/>
+                    <img class="w-full h-full object-cover" src="{{ asset('img/optimizadas/avatar-operador-96.webp') }}" alt="Operator"/>
                 </div>
                 <div>
                     <p class="font-bold text-white text-lg">{{ auth()->user()->name ?? 'Usuario' }}</p>

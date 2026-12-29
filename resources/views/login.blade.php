@@ -4,7 +4,7 @@
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
     <title>Esencia Retro - Iniciar Sesión</title>
-    <link rel="icon" type="image/png" href="{{ asset('img/icon.png') }}">
+    <link rel="icon" type="image/png" href="{{ asset('img/optimizadas/icon-64.png') }}">
     @vite('resources/css/app.css')
     <style>
         /* Reglas de un elemento o una clase: capa "components", por debajo de las utilidades de
@@ -53,7 +53,7 @@
             <div class="relative z-10 flex flex-col items-center">
                 <div class="mb-12 flex flex-col items-center text-center">
                     <div class="w-80 h-40 flex items-center justify-center mb-4">
-                        <img src="{{ asset('img/logo.png') }}" alt="Esencia Retro Logo" class="max-w-full max-h-full mix-blend-screen opacity-100 object-contain">
+                        <img src="{{ asset('img/optimizadas/logo-612.webp') }}" alt="Esencia Retro Logo" class="max-w-full max-h-full mix-blend-screen opacity-100 object-contain">
                     </div>
                     <p class="text-on-surface-variant text-lg font-medium">Sistema de Gestión para Alta Gastronomía</p>
                 </div>
@@ -108,7 +108,7 @@
         <section class="w-full lg:w-1/2 flex items-center justify-center bg-surface px-6 md:px-20 lg:px-24">
             <div class="w-full max-w-md">
                 <div class="lg:hidden mb-12 flex justify-center">
-                    <img src="{{ asset('img/logo.png') }}" alt="Esencia Retro Logo" class="w-56 h-auto mix-blend-screen object-contain">
+                    <img src="{{ asset('img/optimizadas/logo-612.webp') }}" alt="Esencia Retro Logo" class="w-56 h-auto mix-blend-screen object-contain">
                 </div>
 
                 <div class="mb-10 text-center lg:text-left">

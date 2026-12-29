@@ -177,7 +177,7 @@
         <section id="venta-directa" class="bg-surface-container-low border border-white/5 rounded-2xl shadow-2xl p-4 sm:p-6 mb-8 scroll-mt-24" aria-labelledby="titulo-venta">
             <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
                 <div class="flex items-center gap-3">
-                    <img src="{{ asset('img/logo.png') }}" alt="Esencia Retro" class="w-12 h-12 object-contain">
+                    <img src="{{ asset('img/optimizadas/logo-612.webp') }}" alt="Esencia Retro" class="w-12 h-12 object-contain">
                     <div>
                         <h3 id="titulo-venta" class="text-white font-black text-lg">Nueva venta</h3>
                         <p class="text-on-surface-variant text-xs">Venta directa sin abrir pedido en una mesa. Precios autorizados del catálogo; el servidor los confirma al cobrar.</p>
