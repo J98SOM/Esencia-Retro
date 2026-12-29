@@ -111,12 +111,14 @@ Al mantener los estilos:
 - Las reglas propias de una sola clase dentro de `<style>` en una vista van en
   `@layer components { ... }`, después del `@vite` del CSS. Fuera de una capa
   ganarían a todas las utilidades de Tailwind.
-- **Decisión de diseño pendiente:** con el CDN v3 y `app.css` v4 cargados a la
-  vez, los degradados `from-*`/`to-*` de las pantallas admin quedaban
-  transparentes (p. ej. «Nueva Orden», «Registrar Mesa», «Guardar» se ven sin
-  fondo). `app.css` conserva ese aspecto con un bloque comentado; si se quiere el
-  degradado dorado previsto, basta con quitar ese bloque (revisar el contraste del
-  texto `text-on-primary-container`).
+- **Botones principales:** clase `boton-principal` (`tema.css`): degradado
+  dorado de `primary` a #b48f32 con texto `on-primary`, contraste mínimo 4,5:1 en
+  todo el botón. Incluye `focus-visible` y `disabled`. Úsela en las acciones
+  principales; las de eliminar o cancelar siguen con `bg-error` o con borde. La
+  combinación prevista al principio (`from-primary to-primary-container` con
+  `text-on-primary-container`) quedaba en 1,4–3:1 bajo el texto.
+- Los demás degradados del layout admin (velo del dashboard, fondos de tarjetas)
+  se ven sin color, como con el CDN: `app.css` lo conserva para `.layout-admin`.
 
 ## Fuentes e iconos (fase 06)
 

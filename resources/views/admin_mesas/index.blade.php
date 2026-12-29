@@ -112,7 +112,7 @@
             </div>
             <div class="flex gap-3 pt-4 border-t border-white/10 mt-6">
                 <button type="button" onclick="closeModals()" class="flex-1 py-3 rounded-xl border border-white/10 hover:bg-white/5 transition-colors font-bold text-sm text-white">Cancelar</button>
-                <button type="submit" class="flex-1 py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Registrar Mesa</button>
+                <button type="submit" class="flex-1 py-3 boton-principal font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Registrar Mesa</button>
             </div>
         </form>
     </div>
@@ -276,7 +276,7 @@
                     <p id="password_error" class="text-red-400 text-xs mt-1 hidden"></p>
                 </div>
                 <div class="pt-4 border-t border-white/10 mt-6">
-                    <button id="verify_btn" type="submit" class="w-full py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm flex justify-center items-center gap-2">Verificar</button>
+                    <button id="verify_btn" type="submit" class="w-full py-3 boton-principal font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm flex justify-center items-center gap-2">Verificar</button>
                 </div>
             </form>
         </div>

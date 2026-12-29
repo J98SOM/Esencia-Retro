@@ -17,7 +17,7 @@
     <nav class="flex-1 px-4 space-y-2 mt-4 overflow-y-auto custom-scrollbar overflow-x-hidden">
         <div class="mb-4 text-center">
             @can('pedidos.gestionar')
-            <button onclick="openModal('modal-new-order')" class="w-full bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold py-3 rounded-xl shadow-lg shadow-primary/10 flex items-center justify-center gap-2 hover:scale-95 transition-all mb-6 nav-btn">
+            <button onclick="openModal('modal-new-order')" class="w-full boton-principal font-bold py-3 rounded-xl shadow-lg shadow-primary/10 flex items-center justify-center gap-2 hover:scale-95 transition-all mb-6 nav-btn">
                 <span class="material-symbols-outlined text-sm">add</span>
                 <span class="sidebar-text tracking-normal">Nueva Orden</span>
             </button>

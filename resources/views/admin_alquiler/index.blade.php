@@ -448,8 +448,7 @@
                 </a>
             @endif
             <button type="button" onclick="imprimirFactura()"
-                    class="flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-br from-primary to-primary-container
-                           text-on-primary-container font-black uppercase tracking-widest text-xs
+                    class="flex items-center gap-2 px-5 py-3 rounded-xl boton-principal font-black uppercase tracking-widest text-xs
                            hover:scale-95 transition-all shadow-lg shadow-primary/20">
                 <span class="material-symbols-outlined text-base">print</span> Imprimir Factura
             </button>

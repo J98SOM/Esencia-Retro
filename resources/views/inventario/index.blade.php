@@ -14,7 +14,7 @@
             <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline">search</span>
             <input id="insumo-search" type="text" placeholder="Buscar insumo..." class="bg-surface-container-low border border-outline-variant/10 rounded-xl pl-10 pr-4 py-2 text-sm focus:outline-none focus:border-primary transition-all w-64 text-white">
         </div>
-        <button onclick="openModal('modal-add-insumo')" class="bg-gradient-to-br from-primary to-primary-container text-on-primary-container px-6 py-2.5 rounded-xl font-bold text-sm shadow-xl shadow-primary/10 hover:scale-95 transition-transform">
+        <button onclick="openModal('modal-add-insumo')" class="boton-principal px-6 py-2.5 rounded-xl font-bold text-sm shadow-xl shadow-primary/10 hover:scale-95 transition-transform">
             Agregar Insumo
         </button>
     </div>
@@ -224,7 +224,7 @@
             </div>
             <div class="flex gap-3 pt-4 border-t border-white/10 mt-6">
                 <button type="button" onclick="closeModals()" class="flex-1 py-3 rounded-xl border border-white/10 hover:bg-white/5 transition-colors font-bold text-sm text-white">Cancelar</button>
-                <button type="submit" class="flex-1 py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Guardar Insumo</button>
+                <button type="submit" class="flex-1 py-3 boton-principal font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Guardar Insumo</button>
             </div>
         </form>
     </div>

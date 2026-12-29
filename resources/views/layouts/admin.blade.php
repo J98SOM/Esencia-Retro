@@ -51,7 +51,7 @@
     </script>
     @stack('styles')
 </head>
-<body class="flex min-h-screen selection:bg-primary/30 selection:text-primary">
+<body class="layout-admin flex min-h-screen selection:bg-primary/30 selection:text-primary">
     <!-- Sidebar Component -->
     <x-sidebar />
 
@@ -128,7 +128,7 @@
             <div class="flex gap-3 pt-4 border-t border-white/10">
                 <button type="button" onclick="closeModals()" class="flex-1 py-3 rounded-xl border border-white/10 hover:bg-white/5 transition-colors font-bold text-sm text-white">Volver</button>
                 @can('caja.abrir_cerrar')
-                    <a href="{{ route('admin.caja') }}" class="flex-1 py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm text-center flex items-center justify-center gap-1">
+                    <a href="{{ route('admin.caja') }}" class="flex-1 py-3 boton-principal font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm text-center flex items-center justify-center gap-1">
                         <span class="material-symbols-outlined text-sm">lock_open</span>
                         Abrir Caja
                     </a>

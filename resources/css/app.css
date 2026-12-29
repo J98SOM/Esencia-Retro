@@ -10,16 +10,15 @@
 @source '../**/*.blade.php';
 @source '../**/*.js';
 
-/* Degradados de Tailwind (from-* / to-*) como se ven hoy en las pantallas con layout admin:
-   con Tailwind v3 del CDN y v4 de app.css cargados a la vez, el color inicial y final de
-   from-* y to-* no era válido y quedaba transparente (p. ej. los botones "Nueva Orden",
-   "Registrar Mesa" o "Guardar" se ven sin fondo, con el texto dorado). Se conserva ese
-   aspecto; via-* sí se aplicaba. Para mostrar los degradados previstos, quitar este bloque
-   (decisión de diseño pendiente, ver docs/rendimiento.md). Login y cobro no cargaban app.css
-   y conservan sus degradados. */
+/* Degradados decorativos del layout admin (velo de la imagen del dashboard, fondos de
+   tarjetas): con Tailwind v3 del CDN y v4 de app.css cargados a la vez, el color inicial y
+   final de from-* y to-* no era válido y quedaba transparente (via-* sí se aplicaba). Se
+   conserva ese aspecto para no rediseñar esas pantallas. Los botones principales usan
+   boton-principal (tema.css), con el degradado dorado. El login no lleva layout-admin y
+   conserva sus degradados como con el CDN. */
 @layer utilities {
-    [class*='from-'] { --tw-gradient-from: transparent; }
-    [class*='to-'] { --tw-gradient-to: transparent; }
+    .layout-admin [class*='from-'] { --tw-gradient-from: transparent; }
+    .layout-admin [class*='to-'] { --tw-gradient-to: transparent; }
 }
 
 @media print {

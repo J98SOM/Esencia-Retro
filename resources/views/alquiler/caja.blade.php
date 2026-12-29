@@ -115,7 +115,7 @@
                     <textarea name="notas" placeholder="Escribe observaciones iniciales si las hay..." class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary transition-all text-sm h-24 resize-none"></textarea>
                 </div>
 
-                <button type="submit" class="w-full py-4 rounded-xl bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-black shadow-lg shadow-primary/10 hover:scale-[0.98] transition-all flex items-center justify-center gap-2 text-sm uppercase tracking-wider">
+                <button type="submit" class="w-full py-4 rounded-xl boton-principal font-black shadow-lg shadow-primary/10 hover:scale-[0.98] transition-all flex items-center justify-center gap-2 text-sm uppercase tracking-wider">
                     <span class="material-symbols-outlined text-lg">lock_open</span>
                     Abrir Caja e Iniciar Turno
                 </button>
@@ -282,7 +282,7 @@
                         </label>
                     </div>
 
-                    <button type="button" id="btn-cobrar" class="w-full py-4 rounded-xl bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-black shadow-lg shadow-primary/10 hover:scale-[0.99] transition-all flex items-center justify-center gap-2 text-sm uppercase tracking-wider">
+                    <button type="button" id="btn-cobrar" class="w-full py-4 rounded-xl boton-principal font-black shadow-lg shadow-primary/10 hover:scale-[0.99] transition-all flex items-center justify-center gap-2 text-sm uppercase tracking-wider">
                         <span class="material-symbols-outlined text-lg">payments</span> Cobrar
                     </button>
                     <button type="button" id="btn-vaciar" class="w-full py-2.5 rounded-xl border border-white/10 text-slate-300 hover:bg-white/5 text-xs font-bold">Vaciar venta</button>

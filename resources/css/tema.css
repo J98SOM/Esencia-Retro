@@ -148,3 +148,24 @@
         background-color: currentColor;
     }
 }
+
+/* Botón principal (Nueva Orden, Registrar Mesa, Guardar, Abrir Caja, Cobrar, Imprimir y
+   el botón de aceptar de los diálogos que no son de peligro). Degradado dorado de la marca:
+   de primary al dorado intermedio entre primary y el #8a6c1c del botón del login y del cobro.
+   Texto on-primary (como en el login): contraste mínimo 4,5:1 (AA) en todo el botón, también
+   en la esquina más oscura. El previsto originalmente (primary → primary-container con texto
+   on-primary-container) quedaba en 1,4–3:1 bajo el texto. No usar en eliminar ni cancelar:
+   esos usan bg-error (diálogo de peligro) o el botón con borde. */
+@utility boton-principal {
+    background-image: linear-gradient(to bottom right in oklab, var(--color-primary), #b48f32);
+    color: var(--color-on-primary);
+    &:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: 2px;
+    }
+    &:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+        scale: none;
+    }
+}

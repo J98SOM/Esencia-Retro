@@ -210,7 +210,7 @@
                 <input type="number" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary transition-all" placeholder="4">
             </div>
             <div class="flex gap-3 pt-4 border-t border-white/10 mt-6">
-                <button type="button" onclick="closeModals()" class="flex-1 py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Registrar Mesa</button>
+                <button type="button" onclick="closeModals()" class="flex-1 py-3 boton-principal font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Registrar Mesa</button>
             </div>
         </form>
     </div>
@@ -231,7 +231,7 @@
         <div class="flex gap-3 pt-4 border-t border-white/10">
             <button type="button" onclick="closeModals()" class="flex-1 py-3 rounded-xl border border-white/10 hover:bg-white/5 transition-colors font-bold text-sm text-white">Volver</button>
             @can('caja.abrir_cerrar')
-            <a href="{{ route('admin.caja') }}" class="flex-1 py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm text-center flex items-center justify-center gap-1">
+            <a href="{{ route('admin.caja') }}" class="flex-1 py-3 boton-principal font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm text-center flex items-center justify-center gap-1">
                 <span class="material-symbols-outlined text-sm">lock_open</span>
                 Abrir Caja
             </a>
