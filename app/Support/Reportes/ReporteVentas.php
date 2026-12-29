@@ -161,10 +161,42 @@ final class ReporteVentas
             return $consulta->where('facturas.apertura_caja_id', $this->turno->id);
         }
 
-        return $consulta->whereBetween(DB::raw(self::FECHA_SQL), [
-            $this->desde->format('Y-m-d H:i:s'),
-            $this->hasta->format('Y-m-d H:i:s'),
-        ]);
+        return self::filtrarPorFecha($consulta, $this->desde->format('Y-m-d H:i:s'), $this->hasta->format('Y-m-d H:i:s'));
+    }
+
+    /** Ventana de límites en la que filtrarPorFecha() usa la forma indexable (ver abajo). */
+    public const VENTANA_INDICE_DESDE = '1970-01-03 00:00:00';
+
+    public const VENTANA_INDICE_HASTA = '2038-01-17 00:00:00';
+
+    /**
+     * FECHA_SQL BETWEEN $desde AND $hasta, escrito como tres casos excluyentes para
+     * que MySQL use el índice (pagada_at, created_at, fecha, tipo) en lugar de evaluar
+     * el COALESCE en todas las facturas (etapa 05.4). Es la misma condición:
+     *  - con fecha de cobro: pagada_at en el rango;
+     *  - sin fecha de cobro: created_at en el rango;
+     *  - sin ninguna de las dos: la fecha del pedido (00:00:00) en el rango.
+     * created_at se compara en la zona horaria de la sesión igual que en el COALESCE
+     * (ninguna zona usada tiene cambio de horario); FECHA_SQL sigue siendo la
+     * referencia para mostrar la fecha y agrupar por hora.
+     *
+     * created_at es TIMESTAMP (1970-2038): con un límite fuera de ese rango MySQL no
+     * puede convertir la constante y, al usar el índice, descarta filas que el COALESCE
+     * sí incluye (comprobado con un rango 2000-2100). Por eso, si algún límite queda
+     * fuera de la ventana segura, se usa la expresión original: exacta, sin índice.
+     */
+    public static function filtrarPorFecha(Builder $consulta, string $desde, string $hasta): Builder
+    {
+        if (strcmp($desde, self::VENTANA_INDICE_DESDE) < 0 || strcmp($hasta, self::VENTANA_INDICE_HASTA) > 0) {
+            return $consulta->whereBetween(DB::raw(self::FECHA_SQL), [$desde, $hasta]);
+        }
+
+        return $consulta->where(function (Builder $q) use ($desde, $hasta) {
+            $q->whereBetween('facturas.pagada_at', [$desde, $hasta])
+                ->orWhere(fn (Builder $s) => $s->whereNull('facturas.pagada_at')->whereBetween('facturas.created_at', [$desde, $hasta]))
+                ->orWhere(fn (Builder $s) => $s->whereNull('facturas.pagada_at')->whereNull('facturas.created_at')
+                    ->whereBetween(DB::raw('CAST(facturas.fecha AS DATETIME)'), [$desde, $hasta]));
+        });
     }
 
     /**
@@ -252,6 +284,8 @@ final class ReporteVentas
             ->where('productosxfactura.descuento_unitario', '>', 0)
             ->groupBy('productosxfactura.promocion_id', 'productosxfactura.promocion_nombre', 'productosxfactura.descuento_porcentaje')
             ->orderByDesc(DB::raw('SUM(productosxfactura.cantidad * productosxfactura.descuento_unitario)'))
+            // desempate fijo (antes dependía del plan de ejecución)
+            ->orderBy('productosxfactura.promocion_id')->orderBy('productosxfactura.descuento_porcentaje')->orderBy('productosxfactura.promocion_nombre')
             ->get([
                 'productosxfactura.promocion_id',
                 'productosxfactura.promocion_nombre',
@@ -372,6 +406,7 @@ final class ReporteVentas
             )
             ->groupBy('productosxfactura.producto_id', 'productos.nombre', 'productos.categoria')
             ->orderByDesc('total_qty')
+            ->orderBy('productosxfactura.producto_id') // desempate fijo (antes dependía del plan de ejecución)
             ->get()
             ->map(function ($fila) {
                 $fila->total_revenue = Dinero::desdeBaseDeDatos($fila->total_revenue) / 100;
@@ -427,6 +462,7 @@ final class ReporteVentas
                 ->leftJoin('users', 'users.id', '=', 'facturas.'.$columna)
                 ->select('users.name', DB::raw('COUNT(*) as pedidos'), DB::raw('COALESCE(SUM(facturas.monto_total), 0) as total'))
                 ->groupBy('facturas.'.$columna, 'users.name')
+                ->orderBy('facturas.'.$columna) // orden de base fijo para los empates de sortByDesc (estable)
                 ->get()
                 ->map(fn ($f) => [
                     'nombre' => $f->name ?? self::NO_DISPONIBLE,
@@ -499,12 +535,15 @@ final class ReporteVentas
 
     private function calcularInconsistencias(string $tipo): array
     {
+        // Solo los pagos de las facturas del filtro (antes se agrupaban todos los pagos de la
+        // historia para unirlos después con las del filtro: mismo resultado, mucho más trabajo).
         $pagos = DB::table('metodos_pago')
             ->select('factura_id', DB::raw('COALESCE(SUM(valor), 0) as pagado'), DB::raw('SUM(CASE WHEN valor IS NULL THEN 1 ELSE 0 END) as nulos'), DB::raw('COUNT(*) as metodos'))
+            ->whereIn('metodos_pago.factura_id', $this->facturas($tipo)->select('facturas.id'))
             ->groupBy('factura_id');
 
         $resultado = [];
-        foreach ($this->facturas($tipo)->leftJoinSub($pagos, 'p', 'p.factura_id', '=', 'facturas.id')
+        foreach ($this->facturas($tipo)->leftJoinSub($pagos, 'p', 'p.factura_id', '=', 'facturas.id')->orderBy('facturas.id') // orden fijo
             ->get(['facturas.id', 'facturas.monto_total', 'facturas.cambio', 'p.pagado', 'p.nulos', 'p.metodos']) as $f) {
             $total = Dinero::desdeBaseDeDatos($f->monto_total);
             $cambio = Dinero::desdeBaseDeDatos($f->cambio);
