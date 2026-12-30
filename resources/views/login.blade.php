@@ -4,81 +4,29 @@
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
     <title>Esencia Retro - Iniciar Sesión</title>
-    <link rel="icon" type="image/png" href="{{ asset('img/icon.png') }}">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet"/>
-    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
-    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-    <script id="tailwind-config">
-        tailwind.config = {
-            darkMode: "class",
-            theme: {
-                extend: {
-                    "colors": {
-                        "primary": "#eabc4e",
-                        "on-primary": "#3a2b00",
-                        "primary-container": "#554100",
-                        "on-primary-container": "#ffdea2",
-                        "secondary": "#d0c5a0",
-                        "on-secondary": "#353020",
-                        "secondary-container": "#4c4634",
-                        "on-secondary-container": "#ece5c0",
-                        "tertiary": "#a1d0ba",
-                        "on-tertiary": "#043725",
-                        "tertiary-container": "#234e3b",
-                        "on-tertiary-container": "#bceccf",
-                        "error": "#ffb4ab",
-                        "on-error": "#690005",
-                        "error-container": "#93000a",
-                        "on-error-container": "#ffdad6",
-                        "background": "#000000",
-                        "on-background": "#e4e2de",
-                        "surface": "#000000",
-                        "on-surface": "#e4e2de",
-                        "surface-variant": "#1c2026",
-                        "on-surface-variant": "#c8c6c0",
-                        "outline": "#919089",
-                        "outline-variant": "#46453f",
-                        "surface-container-lowest": "#000000",
-                        "surface-container-low": "#0a0a0a",
-                        "surface-container": "#111111",
-                        "surface-container-high": "#1a1a1a",
-                        "surface-container-highest": "#242424",
-                        "inverse-surface": "#e4e2de",
-                        "inverse-on-surface": "#000000",
-                        "inverse-primary": "#735c00"
-                    },
-                    "borderRadius": {
-                        "DEFAULT": "0.25rem",
-                        "lg": "0.5rem",
-                        "xl": "0.75rem",
-                        "full": "9999px"
-                    },
-                    "fontFamily": {
-                        "headline": ["Inter"],
-                        "body": ["Inter"],
-                        "label": ["Inter"]
-                    }
-                },
-            },
-        }
-    </script>
+    <link rel="icon" type="image/png" href="{{ asset('img/optimizadas/icon-64.png') }}">
+    @vite('resources/css/app.css')
     <style>
-        body { font-family: 'Inter', sans-serif; background-color: #000000; color: #e4e2de; }
-        .material-symbols-outlined {
-            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
-        }
-        .glass-panel {
-            background: rgba(10, 10, 10, 0.6);
-            backdrop-filter: blur(20px);
-            -webkit-backdrop-filter: blur(20px);
-            border: 1px solid rgba(255, 255, 255, 0.05);
-        }
-        .primary-gradient {
-            background: linear-gradient(135deg, #eabc4e 0%, #8a6c1c 100%);
-        }
-        .active-glow {
-            box-shadow: 0 0 25px rgba(234, 188, 78, 0.15);
-            border-color: rgba(234, 188, 78, 0.3) !important;
+        /* Reglas de un elemento o una clase: capa "components", por debajo de las utilidades de
+           Tailwind (que las sobrescriben, como cuando Tailwind venía del CDN). */
+        @layer components {
+            body { font-family: 'Inter', sans-serif; background-color: #000000; color: #e4e2de; }
+            .material-symbols-outlined {
+                font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+            }
+            .glass-panel {
+                background: rgba(10, 10, 10, 0.6);
+                backdrop-filter: blur(20px);
+                -webkit-backdrop-filter: blur(20px);
+                border: 1px solid rgba(255, 255, 255, 0.05);
+            }
+            .primary-gradient {
+                background: linear-gradient(135deg, #eabc4e 0%, #8a6c1c 100%);
+            }
+            .active-glow {
+                box-shadow: 0 0 25px rgba(234, 188, 78, 0.15);
+                border-color: rgba(234, 188, 78, 0.3) !important;
+            }
         }
         @keyframes float {
             0%, 100% { transform: translateY(0px); }
@@ -105,7 +53,7 @@
             <div class="relative z-10 flex flex-col items-center">
                 <div class="mb-12 flex flex-col items-center text-center">
                     <div class="w-80 h-40 flex items-center justify-center mb-4">
-                        <img src="{{ asset('img/logo.png') }}" alt="Esencia Retro Logo" class="max-w-full max-h-full mix-blend-screen opacity-100 object-contain">
+                        <img src="{{ asset('img/optimizadas/logo-612.webp') }}" alt="Esencia Retro Logo" class="max-w-full max-h-full mix-blend-screen opacity-100 object-contain">
                     </div>
                     <p class="text-on-surface-variant text-lg font-medium">Sistema de Gestión para Alta Gastronomía</p>
                 </div>
@@ -160,7 +108,7 @@
         <section class="w-full lg:w-1/2 flex items-center justify-center bg-surface px-6 md:px-20 lg:px-24">
             <div class="w-full max-w-md">
                 <div class="lg:hidden mb-12 flex justify-center">
-                    <img src="{{ asset('img/logo.png') }}" alt="Esencia Retro Logo" class="w-56 h-auto mix-blend-screen object-contain">
+                    <img src="{{ asset('img/optimizadas/logo-612.webp') }}" alt="Esencia Retro Logo" class="w-56 h-auto mix-blend-screen object-contain">
                 </div>
 
                 <div class="mb-10 text-center lg:text-left">

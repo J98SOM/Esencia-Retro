@@ -9,43 +9,7 @@
 @endphp
 <div class="p-8 flex-1">
     <!-- Header Section -->
-    <header id="pedido-header" class="flex flex-col md:flex-row justify-between md:items-center gap-6 mb-10">
-        {{-- Clave de idempotencia de la próxima adición de productos (se renueva en cada actualización del pedido) --}}
-        <span id="clave-agregar" class="hidden" data-clave="{{ $claveAgregar ?? '' }}"></span>
-        <div>
-            <nav class="flex items-center space-x-2 text-xs text-on-surface-variant mb-2">
-                <span>Gestión</span>
-                <span class="material-symbols-outlined text-[14px]">chevron_right</span>
-                <span class="text-primary hover:underline"><a href="{{ route('admin.mesas') }}">Mesas</a></span>
-                <span class="material-symbols-outlined text-[14px]">chevron_right</span>
-                <span class="text-primary">{{ $mesa->nombre ?? ('Mesa ' . ($mesaId ?? '00')) }}</span>
-            </nav>
-            <h2 class="text-4xl font-extrabold tracking-tight text-white flex items-center gap-4">
-                Pedido en Curso 
-                <span class="px-3 py-1 bg-primary/20 text-primary rounded-lg text-sm uppercase tracking-widest font-black">
-                    {{ $mesa->nombre ?? ('Mesa ' . ($mesaId ?? '00')) }}
-                </span>
-                @if(isset($factura) && $factura->numero_orden)
-                <span class="px-3 py-1 bg-white/10 text-white rounded-lg text-sm uppercase tracking-widest font-black">
-                    Orden #{{ $factura->numero_orden }}
-                </span>
-                @endif
-            </h2>
-            <p class="text-on-surface-variant text-sm mt-1">Añade o modifica los productos ordenados en esta mesa.</p>
-        </div>
-        @if(!$isMesero)
-        <div class="flex items-center gap-4">
-            <button @if(isset($factura) && $factura->id) onclick="window.open('{{ route('admin.pos.receipt', $factura->id) }}', '_blank', 'width=400,height=600')" @else onclick="EsenciaDialogo.avisar({ tipo: 'aviso', titulo: 'Pre-cuenta', mensaje: 'No hay una factura activa para imprimir.' })" @endif class="bg-surface-container-high hover:bg-surface-bright text-on-surface p-3 rounded-xl transition-colors font-bold flex items-center gap-2">
-                <span class="material-symbols-outlined">print</span>
-                Imprimir Pre-cuenta
-            </button>
-            <button onclick="window.location.href='{{ route('admin.checkout', ['id' => $mesaId ?? '4']) }}'" class="primary-gradient text-on-primary p-3 rounded-xl transition-transform hover:scale-95 font-bold flex items-center gap-2 shadow-lg shadow-primary/20">
-                <span class="material-symbols-outlined">check_circle</span>
-                Cerrar Mesa
-            </button>
-        </div>
-        @endif
-    </header>
+@include('pedido.partials.encabezado')
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-8 mb-12">
         <!-- Order List (Left/Main) -->
@@ -58,140 +22,12 @@
                 </button>
             </div>
             
-            <div id="pedido-grid" class="flex-1 overflow-auto space-y-4">
-                @forelse($items as $item)
-                    @php
-                        $prod = $item->producto;
-                        $precioTotal = $item->cantidad * $item->precio_unitario;
-                        $estadoPrep = \App\Support\Cocina\PedidosCocina::estadoDe($item);
-                        $esPetacoLinea = ($prod && $prod->esPetaco()) || $item->petacoItems->isNotEmpty();
-                        // Petaco en preparación o entregado: bebidas fijas, sin disminuir ni eliminar
-                        // (el servidor lo exige también; ver EdicionPetaco). Solo se agregan petacos.
-                        $petacoFijo = $esPetacoLinea && $estadoPrep !== 'pendiente';
-                        // Precio registrado de la línea y el que recibirían unidades adicionales hoy
-                        $comercialLinea = \App\Support\Descuentos\PrecioComercial::desdeLinea($item);
-                        $comercialNuevas = $preciosNuevas[$item->id] ?? $comercialLinea;
-                    @endphp
-                    <div class="bg-surface-container-highest/50 p-4 rounded-xl flex flex-col sm:flex-row gap-4 justify-between sm:items-center border border-white/5 hover:border-white/10 transition-colors">
-                        <div class="flex items-center gap-4">
-                            <form action="{{ route('admin.pedido.update_item', ['mesaId' => $mesaId, 'itemId' => $item->id]) }}" method="POST" class="inline-flex items-center">
-                                @csrf
-                                <input type="hidden" name="precio_esperado" value="{{ \App\Support\Dinero::aDecimal($comercialNuevas->finalCentavos()) }}">
-                                <input type="number" name="cantidad" value="{{ intval($item->cantidad) }}" min="{{ $petacoFijo ? intval($item->cantidad) : 0 }}" @if($petacoFijo) data-petaco-fijo="1" title="Petaco {{ $estadoPrep }}: solo se pueden agregar petacos (línea nueva pendiente)" @endif onchange="this.form.requestSubmit ? this.form.requestSubmit() : this.form.submit()" class="w-16 h-12 rounded-lg bg-surface-container-low border border-white/10 text-white text-lg font-bold text-center focus:outline-none focus:border-primary transition-colors">
-                                <span class="text-white font-bold ml-2 mr-1 text-lg">x</span>
-                            </form>
-                            <div>
-                                <div class="flex items-center gap-2 flex-wrap">
-                                    <p class="font-bold text-white text-lg">{{ $prod->nombre ?? $item->descripcion }}</p>
-                                    @if(($prod && $prod->esPetaco()) || $item->petacoItems->isNotEmpty())
-                                        <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/30">
-                                            📦 Petaco
-                                        </span>
-                                    @endif
-                                </div>
-                                @php
-                                    $colorPrep = ['pendiente' => 'text-amber-400 bg-amber-400/10 border-amber-400/20', 'en preparacion' => 'text-cyan-400 bg-cyan-400/10 border-cyan-400/20', 'entregado' => 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'][$estadoPrep];
-                                @endphp
-                                <span class="mt-1 inline-flex px-2 py-0.5 rounded-full border text-[9px] font-black uppercase tracking-widest {{ $colorPrep }}" data-estado-preparacion="{{ $estadoPrep }}">{{ $estadoPrep }}</span>
-                                @if($item->petacoItems->isNotEmpty())
-                                    <div class="mt-1.5 flex flex-wrap gap-1.5 items-center">
-                                        <span class="text-[11px] font-bold text-slate-400">Incluye:</span>
-                                        @foreach($item->petacoItems as $pItem)
-                                            <span class="text-xs text-slate-200 bg-white/5 border border-white/10 px-2 py-0.5 rounded-md flex items-center gap-1">
-                                                <span class="font-bold text-primary">{{ $pItem->cantidad }}x</span>
-                                                {{ $pItem->producto->nombre ?? 'Bebida' }}
-                                            </span>
-                                        @endforeach
-                                    </div>
-                                @endif
-                                @if($comercialLinea->tienePromocion())
-                                    <p class="text-xs mt-1 flex items-center gap-1.5 flex-wrap" data-linea-promocion="{{ $item->id }}">
-                                        <span class="text-slate-500">Precio unitario:</span>
-                                        <span class="text-slate-500 line-through">{{ \App\Support\Dinero::formato($comercialLinea->originalCentavos) }}</span>
-                                        <span class="px-1.5 py-0.5 rounded bg-primary/20 text-primary text-[10px] font-black">−{{ \App\Support\Descuentos\PreciosPromocionales::porcentajeCorto($comercialLinea->porcentajeCentesimas) }}%</span>
-                                        <span class="text-primary font-bold">{{ \App\Support\Dinero::formato($comercialLinea->finalCentavos()) }}</span>
-                                        <span class="text-primary/70">{{ $comercialLinea->promocionNombre }}</span>
-                                    </p>
-                                @else
-                                    <p class="text-slate-500 text-xs mt-1">Precio unitario: ${{ number_format($item->precio_unitario, 0, ',', '.') }}</p>
-                                @endif
-                                @if(! $comercialLinea->coincideCon($comercialNuevas))
-                                    <p class="text-[11px] text-amber-300 mt-0.5" data-precio-nuevas="{{ $item->id }}">Unidades adicionales hoy: {{ $comercialNuevas->descripcion() }} (línea aparte; las registradas no cambian)</p>
-                                @endif
-                            </div>
-                        </div>
-                        <div class="flex items-center justify-between sm:justify-end gap-3 w-full sm:w-auto border-t border-white/5 pt-3 sm:pt-0 sm:border-0">
-                            <p class="text-lg font-bold text-white">${{ number_format($precioTotal, 0, ',', '.') }}</p>
-                            <div class="flex items-center gap-2">
-                                @if(($prod && $prod->esPetaco()) || $item->petacoItems->isNotEmpty())
-                                    @php
-                                        // Datos del petaco para el modal: cada bebida con su id persistente y la versión
-                                        // de la composición (el servidor rechaza un formulario desactualizado)
-                                        $datosPetaco = [
-                                            'item_id' => $item->id,
-                                            'nombre' => $prod->nombre ?? $item->descripcion,
-                                            'precio' => number_format($item->precio_unitario, 0, ',', '.'),
-                                            'cantidad' => (int) $item->cantidad,
-                                            'estado' => $estadoPrep,
-                                            'fija' => $petacoFijo,
-                                            'version' => \App\Support\Ventas\EdicionPetaco::version($item),
-                                            'componentes' => $item->petacoItems->sortBy('id')->values()->map(fn ($pi) => ['id' => $pi->id, 'producto_id' => $pi->producto_id, 'cantidad' => $pi->cantidad, 'nombre' => $pi->producto->nombre ?? 'Bebida']),
-                                        ];
-                                    @endphp
-                                    <button type="button" data-petaco="{{ json_encode($datosPetaco) }}" onclick="openEditPetacoModal(JSON.parse(this.dataset.petaco))" class="text-amber-400 hover:text-amber-300 p-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 transition-colors" title="Editar bebidas de este Petaco">
-                                        <span class="material-symbols-outlined text-base">edit_note</span>
-                                    </button>
-                                @endif
-                                @if($petacoFijo)
-                                    <span class="text-slate-500 p-2 rounded-lg bg-white/5 border border-white/10" data-petaco-bloqueado="{{ $item->id }}" title="Petaco {{ $estadoPrep }}: no se puede eliminar ni cambiar sus bebidas">
-                                        <span class="material-symbols-outlined">lock</span>
-                                    </span>
-                                @else
-                                <form action="{{ route('admin.pedido.delete_item', ['mesaId' => $mesaId, 'itemId' => $item->id]) }}" method="POST" class="inline">
-                                    @csrf
-                                    @method('DELETE')
-                                    <button type="submit" class="text-error hover:text-error-container p-2 rounded-lg bg-error/10 transition-colors">
-                                        <span class="material-symbols-outlined">delete</span>
-                                    </button>
-                                </form>
-                                @endif
-                            </div>
-                        </div>
-                    </div>
-                @empty
-                    <p class="text-sm text-slate-400">No hay productos agregados en esta mesa.</p>
-                @endforelse
-            </div>
+@include('pedido.partials.lineas')
         </div>
 
         <!-- Order Summary (Right Side) -->
         <aside class="flex flex-col gap-6">
-            <div id="pedido-summary" class="bg-surface-container-low rounded-2xl p-8 border border-white/5 group">
-                <h4 class="text-xl font-bold text-white mb-6 flex items-center gap-2">
-                    <span class="material-symbols-outlined text-primary">receipt_long</span>
-                    Resumen
-                </h4>
-                <div class="space-y-4 text-sm mb-6">
-                    @include('pedido.partials.resumen-descuentos', ['resumenDescuentos' => $resumenDescuentos ?? null])
-                    <div class="flex justify-between text-on-surface-variant">
-                        <span>Subtotal</span>
-                        <span class="font-bold text-white">${{ number_format($total, 0, ',', '.') }}</span>
-                    </div>
-                </div>
-                <div class="pt-6 border-t border-white/5 flex justify-between items-center @if(!$isMesero) mb-6 @endif">
-                    <span class="text-lg font-bold text-on-surface">Total</span>
-                    <span class="text-3xl font-black text-primary">${{ number_format($total, 0, ',', '.') }}</span>
-                </div>
-                @if(!$isMesero)
-                <button onclick="window.location.href='{{ route('admin.checkout', ['id' => $mesaId]) }}'" class="w-full py-4 rounded-xl bg-primary text-on-primary font-bold shadow-lg shadow-primary/20 hover:scale-[0.98] transition-all">
-                    Cobrar Mesa
-                </button>
-                @else
-                <div class="mt-4 p-3 rounded-xl bg-white/5 border border-white/5 text-center">
-                    <span class="text-xs text-slate-400 font-medium">Cobro gestionado por Administración / Caja</span>
-                </div>
-                @endif
-            </div>
+@include('pedido.partials.resumen')
         </aside>
     </div>
 </div>
@@ -357,40 +193,39 @@
         const hideLoader = window.hideLoader || (() => {});
 
         // DOM Updates from pre-rendered HTML
+        // Secciones que se actualizan sin recargar la página (fase 06: llegan solas, sin layout ni
+        // menú, desde GET pedido/secciones o en la respuesta de agregar/modificar productos).
+        const SECCIONES_PEDIDO = ['pedido-header', 'pedido-grid', 'pedido-summary'];
+        const urlSeccionesPedido = @json(route('admin.pedido.secciones', ['id' => $mesaId]));
+        let ordenPedido = null;
+        let actualizadorPedido = null;
+        const ordenSecciones = () => (ordenPedido ??= window.TiempoReal.crearOrden());
+
+        // Respuesta de una operación propia ya confirmada: es el estado más reciente, y una
+        // consulta en curso iniciada antes no lo sobrescribe.
         function updateDOMFromHtml(html) {
-            const parser = new DOMParser();
-            const doc = parser.parseFromString(html, 'text/html');
-            
-            const ids = ['pedido-header', 'pedido-grid', 'pedido-summary'];
-            ids.forEach(id => {
-                const newEl = doc.getElementById(id);
-                const currentEl = document.getElementById(id);
-                if (newEl && currentEl) {
-                    currentEl.innerHTML = newEl.innerHTML;
-                }
+            ordenSecciones().confirmar();
+            window.TiempoReal.reemplazarSecciones(new DOMParser().parseFromString(html, 'text/html'), SECCIONES_PEDIDO);
+        }
+
+        // Consulta de las secciones. Inmediata tras una operación propia; agrupada (varios
+        // eventos seguidos, una sola consulta, nunca dos a la vez) para los eventos de otros equipos.
+        function refreshPedidoUI(agrupar = false) {
+            actualizadorPedido ??= window.TiempoReal.crearActualizador(async () => {
+                const n = ordenSecciones().iniciar();
+                const doc = await window.TiempoReal.obtenerFragmento(urlSeccionesPedido);
+                if (doc && ordenSecciones().vigente(n)) window.TiempoReal.reemplazarSecciones(doc, SECCIONES_PEDIDO);
             });
+            agrupar ? actualizadorPedido.programar() : actualizadorPedido.ahora();
         }
 
-        // UI Partial Refresh Helper Function (Fallback & Real-time)
-        function refreshPedidoUI() {
-            fetch(window.location.href)
-                .then(response => response.text())
-                .then(html => {
-                    updateDOMFromHtml(html);
-                })
-                .catch(err => console.error('Error al refrescar la interfaz del pedido:', err));
-        }
-
-        // Echo listener for real-time updates from other clients
-        if (window.Echo) {
-            window.Echo.private('pedidos')
-                .listen('.pedido.actualizado', (e) => {
-                    console.log('Pedido actualizado recibido en detalle de pedido:', e);
-                    if (String(e.mesaId) === String('{{ $mesaId }}')) {
-                        refreshPedidoUI();
-                    }
-                });
-        }
+        // Cambios de esta mesa hechos desde otros equipos (canal privado «pedidos»). Este código
+        // ya corre en DOMContentLoaded, después de app.js (módulo diferido): TiempoReal existe.
+        window.TiempoReal?.suscribir((e) => {
+            if (String(e.mesaId) === String('{{ $mesaId }}')) {
+                refreshPedidoUI(true);
+            }
+        }, { alReconectar: () => refreshPedidoUI(true) });
 
         // AJAX submit interceptor for Global Add Products Form
         const addProductsForm = document.getElementById('add-products-form');

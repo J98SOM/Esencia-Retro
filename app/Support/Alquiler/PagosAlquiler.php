@@ -5,6 +5,7 @@ namespace App\Support\Alquiler;
 use App\Exceptions\OperacionRechazada;
 use App\Models\Factura;
 use App\Models\PagoAlquiler;
+use App\Support\Caja\MetodosPago;
 use App\Support\Dinero;
 use Illuminate\Validation\ValidationException;
 
@@ -25,10 +26,12 @@ use Illuminate\Validation\ValidationException;
  */
 final class PagosAlquiler
 {
-    public const METODOS = ['efectivo' => 'Efectivo', 'tarjeta' => 'Tarjeta', 'qr' => 'QR / Transferencia'];
+    // Mismas claves que Caja POS (MetodosPago). La validación es más estricta que
+    // MetodosPago::clasificar (que agrupa nombres libres históricos): no se unifican.
+    public const METODOS = [MetodosPago::EFECTIVO => 'Efectivo', MetodosPago::TARJETA => 'Tarjeta', MetodosPago::QR => 'QR / Transferencia'];
 
     /** Alias aceptados en la entrada. */
-    private const ALIAS = ['transferencia' => 'qr', 'nequi' => 'qr', 'daviplata' => 'qr'];
+    private const ALIAS = ['transferencia' => MetodosPago::QR, 'nequi' => MetodosPago::QR, 'daviplata' => MetodosPago::QR];
 
     public const MAX_PARTES = 3;
 

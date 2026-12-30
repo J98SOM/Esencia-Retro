@@ -17,10 +17,10 @@
  */
 const TIPOS = {
     peligro: { icono: 'warning', color: 'text-error', boton: 'bg-error text-on-error hover:brightness-110' },
-    error: { icono: 'error', color: 'text-error', boton: 'bg-gradient-to-br from-primary to-primary-container text-on-primary-container hover:scale-[0.98]' },
-    aviso: { icono: 'warning', color: 'text-primary', boton: 'bg-gradient-to-br from-primary to-primary-container text-on-primary-container hover:scale-[0.98]' },
-    exito: { icono: 'check_circle', color: 'text-emerald-300', boton: 'bg-gradient-to-br from-primary to-primary-container text-on-primary-container hover:scale-[0.98]' },
-    info: { icono: 'info', color: 'text-primary', boton: 'bg-gradient-to-br from-primary to-primary-container text-on-primary-container hover:scale-[0.98]' },
+    error: { icono: 'error', color: 'text-error', boton: 'boton-principal hover:scale-[0.98]' },
+    aviso: { icono: 'warning', color: 'text-primary', boton: 'boton-principal hover:scale-[0.98]' },
+    exito: { icono: 'check_circle', color: 'text-emerald-300', boton: 'boton-principal hover:scale-[0.98]' },
+    info: { icono: 'info', color: 'text-primary', boton: 'boton-principal hover:scale-[0.98]' },
 };
 
 let raiz = null;

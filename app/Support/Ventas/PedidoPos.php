@@ -256,25 +256,55 @@ final class PedidoPos
      */
     public static function itemPendienteAcumulable(Factura $factura, int $productoId, PrecioComercial $comercial): ?ProductoXFactura
     {
+        // El bloqueo de los candidatos (mismo orden y alcance de siempre) es lo que impide que la
+        // cocina cambie su estado o que otra edición les agregue bebidas mientras se decide:
+        // ambas bloquean la línea antes de escribir. Las bebidas y los estados se leen después,
+        // para todos los candidatos a la vez (antes, dos consultas por candidato).
         $candidatos = ProductoXFactura::where('factura_id', $factura->id)
             ->where('producto_id', $productoId)
             ->orderByDesc('id')
             ->lockForUpdate()
-            ->get();
+            ->get()
+            ->filter(fn ($item) => PrecioComercial::desdeLinea($item)->coincideCon($comercial));
+        if ($candidatos->isEmpty()) {
+            return null;
+        }
+
+        $ids = $candidatos->pluck('id')->all();
+        $conBebidas = PetacoProducto::whereIn('productosxfactura_id', $ids)->distinct()->pluck('productosxfactura_id')
+            ->mapWithKeys(fn ($id) => [(int) $id => true])->all();
+        $estados = self::estadosPreparacion($ids);
 
         foreach ($candidatos as $item) {
-            if (! PrecioComercial::desdeLinea($item)->coincideCon($comercial)) {
-                continue;
-            }
-            if (PetacoProducto::where('productosxfactura_id', $item->id)->exists()) {
-                continue;
-            }
-            if (self::estadoPreparacion($item) === PedidosCocina::PENDIENTE) {
+            if (! isset($conBebidas[$item->id]) && $estados[$item->id] === PedidosCocina::PENDIENTE) {
                 return $item;
             }
         }
 
         return null;
+    }
+
+    /**
+     * Estado de preparación guardado de varios ítems, igual que estadoPreparacion() para
+     * cada uno (último registro por id; sin registro: pendiente), en una sola consulta.
+     *
+     * @param  array<int, int>  $ids
+     * @return array<int, string> por id de ítem
+     */
+    public static function estadosPreparacion(array $ids): array
+    {
+        $estados = array_fill_keys(array_map('intval', $ids), null);
+        $registros = EstatusXFactura::whereIn('productosxfactura_id', $ids)->orderByDesc('id')->get(['productosxfactura_id', 'estatus']);
+        $vistos = [];
+        foreach ($registros as $registro) {
+            $id = (int) $registro->productosxfactura_id;
+            if (! isset($vistos[$id])) { // el primero en orden descendente es el último guardado
+                $vistos[$id] = true;
+                $estados[$id] = $registro->estatus;
+            }
+        }
+
+        return array_map(fn ($guardado) => PedidosCocina::normalizar($guardado) ?? PedidosCocina::PENDIENTE, $estados);
     }
 
     /** Estado de preparación guardado de un ítem (sin registro: pendiente). */

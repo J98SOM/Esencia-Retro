@@ -72,7 +72,8 @@
                 <div class="product-item-card group relative overflow-hidden rounded-xl bg-surface-container-low p-4 transition-all hover:bg-surface-container-high" data-categoria="{{ $p->categoria }}" data-nombre="{{ strtolower($p->nombre) }}">
                     <div class="aspect-square rounded-lg overflow-hidden mb-4 relative bg-surface-container-highest">
                         @if($p->imagen_url)
-                            <img src="{{ $p->imagen_url }}" alt="{{ $p->nombre }}" class="w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-110" />
+                            {{-- Fase 06: tamaño de entrega acorde a la tarjeta (Cloudinary) y carga diferida fuera de la primera fila --}}
+                            <img src="{{ \App\Support\Imagenes\Cloudinary::url($p->imagen_url, 400) }}" srcset="{{ \App\Support\Imagenes\Cloudinary::srcset($p->imagen_url, [200, 400, 600]) }}" sizes="(min-width: 1280px) 20vw, (min-width: 1024px) 25vw, (min-width: 640px) 33vw, 50vw" loading="{{ $loop->index < 10 ? 'eager' : 'lazy' }}" decoding="async" alt="{{ $p->nombre }}" class="w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-110" />
                         @else
                             <div class="w-full h-full flex items-center justify-center text-on-surface-variant">Sin imagen</div>
                         @endif
@@ -185,7 +186,7 @@
                     <button type="button" onclick="closeModals()"
                         class="flex-1 py-3 rounded-xl border border-white/10 hover:bg-white/5 transition-colors font-bold text-sm text-white">Cancelar</button>
                     <button type="submit"
-                        class="flex-1 py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Guardar Producto</button>
+                        class="flex-1 py-3 boton-principal font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Guardar Producto</button>
                 </div>
             </form>
         </div>
@@ -253,126 +254,6 @@
     @endpush
 
     @push('scripts')
-    <script>
-    (function(){
-        const searchInput = document.getElementById('productos-search');
-        const countEl = document.getElementById('productos-count');
-        const gridItems = document.querySelectorAll('.product-item-card');
-        const categoryButtons = document.querySelectorAll('#productos-categories button');
-        let currentCategory = 'Todas';
-
-        function filterList() {
-            const query = searchInput.value.toLowerCase().trim();
-            let count = 0;
-            gridItems.forEach(item => {
-                const nombre = item.getAttribute('data-nombre') || '';
-                const categoria = item.getAttribute('data-categoria') || '';
-                const matchesQuery = nombre.includes(query);
-                const matchesCategory = (currentCategory === 'Todas') || (categoria === currentCategory);
-
-                if (matchesQuery && matchesCategory) {
-                    item.style.display = '';
-                    count++;
-                } else {
-                    item.style.display = 'none';
-                }
-            });
-            countEl.textContent = count;
-        }
-
-        searchInput.addEventListener('input', filterList);
-
-        categoryButtons.forEach(btn => {
-            btn.addEventListener('click', () => {
-                categoryButtons.forEach(b => b.classList.remove('bg-surface-container-highest', 'text-primary', 'font-semibold'));
-                btn.classList.add('bg-surface-container-highest', 'text-primary', 'font-semibold');
-                currentCategory = btn.getAttribute('data-cat');
-                filterList();
-            });
-        });
-
-        // Image preview handlers
-        const newImgInput = document.getElementById('new-product-image');
-        if (newImgInput) {
-            newImgInput.addEventListener('change', () => {
-                const area = newImgInput.closest('form').querySelector('.w-32');
-                if (area && newImgInput.files && newImgInput.files[0]) {
-                    const url = URL.createObjectURL(newImgInput.files[0]);
-                    area.innerHTML = `<img src="${url}" class="w-full h-full object-cover rounded-2xl" />`;
-                }
-            });
-        }
-
-        const editImgInput = document.getElementById('edit-product-image');
-        if (editImgInput) {
-            editImgInput.addEventListener('change', () => {
-                const area = editImgInput.closest('form').querySelector('.w-32');
-                if (area && editImgInput.files && editImgInput.files[0]) {
-                    const url = URL.createObjectURL(editImgInput.files[0]);
-                    area.innerHTML = `<img src="${url}" class="w-full h-full object-cover rounded-2xl" />`;
-                }
-            });
-        }
-
-        // Eventos para el select de categoría en Añadir
-        const addCatSelect = document.getElementById('add-categoria-select');
-        const addOtraContainer = document.getElementById('add-otra-categoria-container');
-
-        if (addCatSelect) {
-            addCatSelect.addEventListener('change', function() {
-                if (this.value === 'otra') {
-                    addOtraContainer.classList.remove('hidden');
-                    document.getElementById('add-nueva-categoria').required = true;
-                } else {
-                    addOtraContainer.classList.add('hidden');
-                    document.getElementById('add-nueva-categoria').required = false;
-                }
-            });
-        }
-
-        // Eventos para el select de categoría en Editar
-        const editCatSelect = document.getElementById('edit-categoria-select');
-        const editOtraContainer = document.getElementById('edit-otra-categoria-container');
-
-        if (editCatSelect) {
-            editCatSelect.addEventListener('change', function() {
-                if (this.value === 'otra') {
-                    editOtraContainer.classList.remove('hidden');
-                    document.getElementById('edit-nueva-categoria').required = true;
-                } else {
-                    editOtraContainer.classList.add('hidden');
-                    document.getElementById('edit-nueva-categoria').required = false;
-                }
-            });
-        }
-
-        window.openEditModal = function(id, nombre, precio, categoria) {
-            const form = document.getElementById('form-edit-product');
-            form.action = "/admin/productos/" + id;
-            document.getElementById('edit-nombre').value = nombre;
-            document.getElementById('edit-precio').value = precio;
-            
-            // Chequear si la categoría actual está en las opciones
-            let foundOption = false;
-            for (let i = 0; i < editCatSelect.options.length; i++) {
-                if (editCatSelect.options[i].value.toLowerCase() === (categoria || '').toLowerCase()) {
-                    editCatSelect.selectedIndex = i;
-                    foundOption = true;
-                    break;
-                }
-            }
-
-            if (!foundOption) {
-                editCatSelect.value = 'otra';
-                editOtraContainer.classList.remove('hidden');
-                document.getElementById('edit-nueva-categoria').value = categoria;
-            } else {
-                editOtraContainer.classList.add('hidden');
-            }
-
-            openModal('modal-edit-product');
-        };
-    })();
-    </script>
+    @vite('resources/js/pages/productos.js')
     @endpush
 @endsection

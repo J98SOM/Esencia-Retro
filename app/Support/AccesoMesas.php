@@ -56,4 +56,19 @@ final class AccesoMesas
         return $request->hasSession()
             && in_array((int) $mesa->id, $request->session()->get(self::SESION, []), true);
     }
+
+    /**
+     * Mesas activas visibles para el usuario (las administrativas solo con permiso), con su
+     * último pedido. La usan Dashboard y Mesas, y sus actualizaciones parciales (fase 06).
+     *
+     * @return \Illuminate\Database\Eloquent\Collection<int, Mesa>
+     */
+    public static function visiblesConUltimoPedido()
+    {
+        return Mesa::activos()->with(['latestFactura.productos.producto'])
+            ->when(! Gate::allows('mesas.administrativas'), fn ($q) => $q->where('es_admin', false))
+            ->orderByRaw('LENGTH(nombre) ASC')
+            ->orderBy('nombre', 'ASC')
+            ->get();
+    }
 }

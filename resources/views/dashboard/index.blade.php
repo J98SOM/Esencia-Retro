@@ -91,101 +91,35 @@
                 </div>
             </div>
 
-            <div id="dashboard-mesas-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4 max-h-[600px] overflow-y-auto pr-2 custom-scrollbar">
-                @foreach($mesas as $m)
-                    @php
-                        $isOccupied = $m->latestFactura && ! \App\Support\EstadoFactura::esPagada($m->latestFactura->estatus);
-                    @endphp
-                    @if($isOccupied)
-                        <div class="bg-surface-container/60 backdrop-blur-md p-5 rounded-2xl border border-white/10 hover:border-primary/30 transition-all duration-300 hover:-translate-y-1 shadow-lg group active-glow">
-                            <div class="flex justify-between items-center mb-4">
-                                <span class="text-lg font-bold text-white">{{ $m->nombre }}</span>
-                                <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase bg-primary/10 text-primary border border-primary/20">
-                                    <span class="w-1.5 h-1.5 rounded-full bg-primary shadow-[0_0_8px_rgba(234,188,78,0.5)]"></span>
-                                    Ocupada
-                                </div>
-                            </div>
-                            <div class="flex items-center gap-2 text-on-surface-variant/80 my-3">
-                                <span class="material-symbols-outlined text-base">group</span>
-                                <span class="text-xs font-medium">{{ $m->capacidad ?? '-' }} personas</span>
-                            </div>
-                            <div class="mt-4 pt-4 border-t border-white/5 flex justify-between items-center gap-2">
-                                <span class="text-sm font-bold text-white">${{ number_format($m->latestFactura->monto_total ?? 0, 2) }}</span>
-                                <div class="flex gap-2">
-                                    @if($activeCaja)
-                                        <a href="{{ route('admin.pedido', ['id' => $m->id]) }}" class="p-2 bg-primary/10 hover:bg-primary text-primary hover:text-white rounded-xl transition-all flex items-center justify-center shadow-sm" title="Ver pedido">
-                                    @else
-                                        <a href="javascript:void(0)" onclick="openModal('modal-caja-cerrada-alerta')" class="p-2 bg-primary/10 hover:bg-primary text-primary hover:text-white rounded-xl transition-all flex items-center justify-center shadow-sm" title="Ver pedido">
-                                    @endif
-                                        <span class="material-symbols-outlined text-sm">visibility</span>
-                                    </a>
-                                </div>
-                            </div>
-                        </div>
-                    @else
-                        <div class="bg-surface-container/60 backdrop-blur-md p-5 rounded-2xl border border-white/10 hover:border-secondary/30 transition-all duration-300 hover:-translate-y-1 shadow-lg group">
-                            <div class="flex justify-between items-center mb-4">
-                                <span class="text-lg font-bold text-white">{{ $m->nombre }}</span>
-                                <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase bg-secondary/10 text-secondary border border-secondary/20">
-                                    <span class="w-1.5 h-1.5 rounded-full bg-secondary"></span>
-                                    Libre
-                                </div>
-                            </div>
-                            <div class="flex items-center gap-2 text-on-surface-variant/80 my-3">
-                                <span class="material-symbols-outlined text-base">group</span>
-                                <span class="text-xs font-medium">{{ $m->capacidad ?? '-' }} personas</span>
-                            </div>
-                            <div class="mt-4 pt-4 border-t border-white/5">
-                                                               @if($activeCaja)
-                                    <a href="{{ route('admin.pedido', ['id' => $m->id]) }}" class="w-full text-xs font-bold py-2 px-3 rounded-xl border border-secondary/20 text-secondary hover:bg-secondary hover:text-white text-center block transition-all shadow-sm">ASIGNAR / PEDIDO</a>
-                                @else
-                                    <a href="javascript:void(0)" onclick="openModal('modal-caja-cerrada-alerta')" class="w-full text-xs font-bold py-2 px-3 rounded-xl border border-secondary/20 text-secondary hover:bg-secondary hover:text-white text-center block transition-all shadow-sm">ASIGNAR / PEDIDO</a>
-                                @endif
-                            </div>
-                        </div>
-                    @endif
-                @endforeach
-
-                @can('mesas.administrar')
-                <div onclick="window.location.href='{{ route('admin.mesas') }}'" class="bg-surface-container-low border border-white/5 rounded-xl flex flex-col items-center justify-center p-6 border-dashed border-2 hover:border-primary/50 transition-all cursor-pointer">
-                    <span class="material-symbols-outlined text-3xl text-primary/50">add_circle</span>
-                    <span class="text-[10px] font-bold uppercase tracking-widest text-primary/50 mt-2">Nueva Mesa</span>
-                </div>
-                @endcan
-            </div>
+@include('dashboard.partials.mesas')
             @push('scripts')
             <script>
-            (function(){
-                // Refresh dashboard dynamically on Echo updates to maintain live state without API token overhead
-                 if (window.Echo) {
-                    window.Echo.private('pedidos')
-                        .listen('.pedido.actualizado', (e) => {
-                            console.log('Pedido actualizado recibido en dashboard:', e);
-                            if (typeof window.playNotificationSound === 'function') {
-                                window.playNotificationSound();
-                            }
-                            fetch(window.location.href)
-                                .then(response => response.text())
-                                .then(html => {
-                                    const parser = new DOMParser();
-                                    const doc = parser.parseFromString(html, 'text/html');
-                                    
-                                    const newGrid = doc.getElementById('dashboard-mesas-grid');
-                                    const currentGrid = document.getElementById('dashboard-mesas-grid');
-                                    if (newGrid && currentGrid) {
-                                        currentGrid.innerHTML = newGrid.innerHTML;
-                                    }
-                                })
-                                .catch(err => console.error('Error al actualizar dashboard:', err));
-                        });
-                }
-            })();
+            // Tiempo real (fase 06). Antes este bloque consultaba window.Echo al analizar la página,
+            // antes de que se ejecutara app.js (módulo diferido), y la suscripción no llegaba a
+            // registrarse. Ahora se suscribe al cargar y solo pide la cuadrícula (GET dashboard/mesas).
+            document.addEventListener('DOMContentLoaded', () => {
+                const TR = window.TiempoReal;
+                if (!TR) return;
+                const orden = TR.crearOrden();
+                const actualizar = TR.crearActualizador(async () => {
+                    const n = orden.iniciar();
+                    const doc = await TR.obtenerFragmento(@json(route('admin.dashboard.mesas')));
+                    if (doc && orden.vigente(n)) TR.reemplazarSecciones(doc, ['dashboard-mesas-grid']);
+                });
+                TR.suscribir((e) => {
+                    console.log('Pedido actualizado recibido en dashboard:', e);
+                    if (typeof window.playNotificationSound === 'function') {
+                        window.playNotificationSound();
+                    }
+                    actualizar.programar();
+                }, { alReconectar: actualizar.programar });
+            });
             </script>
             @endpush
 
             <!-- Featured Image Card -->
             <div class="mt-8 rounded-2xl overflow-hidden relative h-48 group">
-                <img src="https://lh3.googleusercontent.com/aida-public/AB6AXuAlaPz2HboCnCS6DwFpP5ZuesEFktCHSP2T5niDK7cz7wCPo0nnJIyGhYWJcowKXQPZ7I8zdRA-HePPyRjf4kpSpzpwtpD9sW0bOCpRqtmRZyZ2j2wPcVRNkjwWbu5BtLEDJ7ZMAv6gSf8cAsddY9PwzDFQQU8-8dl66iqoS6RFjmucntgEOWUa1hS1EuZKiOTy9S2W8Q4dvRFn-71jnK2YioInW6L0vfQvmcwJYdVsgZtXZAartT0SnSxrrPc3OeMUNPziddqfga2T" 
+                <img src="{{ asset('img/optimizadas/ambiente-principal-512.webp') }}" loading="lazy" decoding="async" 
                      alt="Interior" 
                      class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-1000"/>
                 <div class="absolute inset-0 bg-gradient-to-t from-background via-background/40 to-transparent p-8 flex flex-col justify-end">
@@ -276,7 +210,7 @@
                 <input type="number" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary transition-all" placeholder="4">
             </div>
             <div class="flex gap-3 pt-4 border-t border-white/10 mt-6">
-                <button type="button" onclick="closeModals()" class="flex-1 py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Registrar Mesa</button>
+                <button type="button" onclick="closeModals()" class="flex-1 py-3 boton-principal font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm">Registrar Mesa</button>
             </div>
         </form>
     </div>
@@ -297,7 +231,7 @@
         <div class="flex gap-3 pt-4 border-t border-white/10">
             <button type="button" onclick="closeModals()" class="flex-1 py-3 rounded-xl border border-white/10 hover:bg-white/5 transition-colors font-bold text-sm text-white">Volver</button>
             @can('caja.abrir_cerrar')
-            <a href="{{ route('admin.caja') }}" class="flex-1 py-3 bg-gradient-to-br from-primary to-primary-container text-on-primary-container font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm text-center flex items-center justify-center gap-1">
+            <a href="{{ route('admin.caja') }}" class="flex-1 py-3 boton-principal font-bold rounded-xl hover:scale-[0.98] transition-transform text-sm text-center flex items-center justify-center gap-1">
                 <span class="material-symbols-outlined text-sm">lock_open</span>
                 Abrir Caja
             </a>
