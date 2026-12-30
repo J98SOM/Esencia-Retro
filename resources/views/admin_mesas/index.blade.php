@@ -96,11 +96,11 @@
             @endphp
             <div>
                 <label class="text-xs font-bold text-on-surface-variant uppercase tracking-widest mb-1 block">Identificador o Número (opcional)</label>
-                <input name="nombre" type="text" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary transition-all" placeholder="Ej. Mesa {{ $nextMesaNum }} (Dejar vacío para usar este por defecto)">
+                <input name="nombre" type="text" value="{{ old('nombre') }}" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary transition-all" placeholder="Ej. Mesa {{ $nextMesaNum }} (Dejar vacío para usar este por defecto)">
             </div>
             <div>
                 <label class="text-xs font-bold text-on-surface-variant uppercase tracking-widest mb-1 block">Capacidad Max. Pax</label>
-                <input name="capacidad" type="number" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary transition-all" placeholder="4">
+                <input name="capacidad" type="number" required min="1" max="4294967295" step="1" value="{{ old('capacidad') }}" class="w-full bg-surface-container-highest border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-primary transition-all" placeholder="4">
             </div>
             <div class="flex items-center gap-2 py-2">
                 <input id="es_admin" name="es_admin" type="checkbox" value="1" onchange="document.getElementById('password_container').style.display = this.checked ? 'block' : 'none'" class="rounded bg-surface-container-highest border border-white/10 text-primary focus:ring-primary focus:ring-2">

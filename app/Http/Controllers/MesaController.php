@@ -15,6 +15,8 @@ use Illuminate\Support\Facades\Hash;
  */
 class MesaController extends Controller
 {
+    private const CAPACIDAD_MAXIMA = 4294967295;
+
     public function index()
     {
         $mesas = AccesoMesas::visiblesConUltimoPedido();
@@ -39,10 +41,17 @@ class MesaController extends Controller
 
     public function store(Request $request)
     {
+        // La capacidad es obligatoria (columna NOT NULL sin valor por defecto), también
+        // en las mesas administrativas; el máximo es el de la columna unsigned int.
         $data = $request->validate([
             'nombre' => 'nullable|string|max:255',
-            'capacidad' => 'nullable|integer',
+            'capacidad' => 'required|integer|min:1|max:'.self::CAPACIDAD_MAXIMA,
             'password' => 'nullable|string',
+        ], [
+            'capacidad.required' => 'Indica la capacidad de la mesa.',
+            'capacidad.integer' => 'La capacidad debe ser un número entero.',
+            'capacidad.min' => 'La capacidad debe ser al menos 1.',
+            'capacidad.max' => 'La capacidad no es válida.',
         ]);
 
         $data['nombre'] = ! empty($data['nombre']) ? $data['nombre'] : null;
