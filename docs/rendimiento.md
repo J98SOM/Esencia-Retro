@@ -182,11 +182,9 @@ cocina.
 - **OPcache**: sin él cada petición tarda unos 270 ms más (de 2,5 a 4 veces).
   Comprobar que está activo en Railway.
 - **Cachés de Laravel** (`config:cache`, `route:cache`, `event:cache`,
-  `view:cache`): de 12 a 22 ms menos por petición. Las rutas con closures se
-  cachean sin error. Antes de `config:cache`, pasar
-  `env('CLOUDINARY_URL')` de `Api\ProductoController` a un archivo de
-  `config/` (con la configuración en caché, `env()` fuera de `config/` solo
-  lee variables reales del proceso).
+  `view:cache`): de 12 a 22 ms menos por petición. Fase 07: `CLOUDINARY_URL`
+  se lee en `config/services.php` y las rutas ya no tienen closures propias;
+  las tres cachés se comprobaron en local (ver [despliegue.md](despliegue.md)).
 - **Región**: la aplicación y MySQL están en regiones distintas (unos 150 ms por
   consulta). Cada consulta de una petición suma ese tiempo; es el factor de mayor
   peso en producción. Las conexiones persistentes de `config/database.php` se
