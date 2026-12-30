@@ -16,11 +16,11 @@ class DialogosPropiosTest extends TestCase
 {
     use ConUsuariosPorRol, RefreshDatabase;
 
-    /** Archivos sin uso: no se cargan en ninguna página (layout inexistente / sin entrada de Vite). */
-    private const SIN_USO = [
-        'resources/js/alquiler_list.js',
-        'resources/views/mesas/index.blade.php',
-    ];
+    /**
+     * Archivos excluidos de la revisión. Los dos que había (alquiler_list.js y mesas/index,
+     * sin uso) se eliminaron en la fase 07: ahora se revisan todos los archivos.
+     */
+    private const SIN_USO = [];
 
     public function test_ninguna_pantalla_usa_alert_confirm_ni_prompt_nativos(): void
     {

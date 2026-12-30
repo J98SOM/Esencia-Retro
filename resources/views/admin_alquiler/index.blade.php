@@ -20,7 +20,8 @@
                 </div>
                 <h2 class="text-3xl font-extrabold tracking-tight text-white">Alquiler de Salón</h2>
             </div>
-            <p class="text-on-surface-variant text-sm mt-1 ml-13">Gestión y facturación de eventos y reservas de salón</p>
+            {{-- Fase 06: sin ml-13, clase que Tailwind v3 (CDN) no tenía: el subtítulo siempre se mostró sin sangría --}}
+            <p class="text-on-surface-variant text-sm mt-1">Gestión y facturación de eventos y reservas de salón</p>
         </div>
         <div class="flex gap-3">
             <button onclick="limpiarFormulario()"
@@ -59,7 +60,7 @@
             <div class="flex items-center gap-5 p-6 border-b md:border-b-0 md:border-r border-white/10">
                 <div class="w-24 h-24 min-w-[96px] rounded-xl overflow-hidden border border-primary/20 bg-black
                             flex items-center justify-center">
-                    <img src="{{ asset('img/logo.png') }}" alt="Esencia Retro"
+                    <img src="{{ asset('img/optimizadas/logo-612.webp') }}" alt="Esencia Retro"
                          class="w-full h-full object-contain mix-blend-screen p-1">
                 </div>
                 <div class="space-y-1">
@@ -447,8 +448,7 @@
                 </a>
             @endif
             <button type="button" onclick="imprimirFactura()"
-                    class="flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-br from-primary to-primary-container
-                           text-on-primary-container font-black uppercase tracking-widest text-xs
+                    class="flex items-center gap-2 px-5 py-3 rounded-xl boton-principal font-black uppercase tracking-widest text-xs
                            hover:scale-95 transition-all shadow-lg shadow-primary/20">
                 <span class="material-symbols-outlined text-base">print</span> Imprimir Factura
             </button>

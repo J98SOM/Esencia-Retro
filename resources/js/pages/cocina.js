@@ -163,11 +163,7 @@ function alRecibirEvento(e) {
 }
 
 function tiempoRealConectado() {
-    try {
-        return window.Echo?.connector?.pusher?.connection?.state === 'connected';
-    } catch (e) {
-        return false;
-    }
+    return window.TiempoReal ? window.TiempoReal.conectado() : false;
 }
 
 async function enviarEstado(form, boton) {
@@ -225,11 +221,11 @@ function iniciar() {
         enviarEstado(form, ev.submitter);
     });
 
-    if (window.Echo) {
+    // Tiempo real compartido (fase 06, resources/js/tiempo-real.js): Pusher se descarga solo en
+    // las pantallas que se suscriben. Al reconectar se recupera lo que pudo perderse mientras tanto.
+    if (window.TiempoReal) {
         try {
-            window.Echo.private('pedidos').listen('.pedido.actualizado', alRecibirEvento);
-            // Al reconectar, se recupera lo que pudo perderse mientras tanto
-            window.Echo.connector?.pusher?.connection?.bind?.('connected', () => programarActualizacion());
+            window.TiempoReal.suscribir(alRecibirEvento, { alReconectar: () => programarActualizacion() });
         } catch (e) { /* sin tiempo real: queda la consulta de respaldo */ }
     }
 

@@ -133,8 +133,26 @@ final class EdicionPetaco
     /** Versión de la composición: ítem, cantidad de petacos y cada bebida (id, producto, cantidad). */
     public static function version(ProductoXFactura $item): string
     {
-        $bebidas = PetacoProducto::where('productosxfactura_id', $item->id)->orderBy('id')->get(['id', 'producto_id', 'cantidad'])
-            ->map(fn ($b) => [(int) $b->id, (int) $b->producto_id, (int) $b->cantidad])->all();
+        return self::huella($item, PetacoProducto::where('productosxfactura_id', $item->id)->orderBy('id')->get(['id', 'producto_id', 'cantidad']));
+    }
+
+    /**
+     * La misma versión calculada con las bebidas ya cargadas en la relación petacoItems
+     * (vista del pedido: evita una consulta por petaco). Solo para mostrar el formulario:
+     * al guardar, aplicar() vuelve a calcular version() desde la base con el ítem bloqueado.
+     */
+    public static function versionCargada(ProductoXFactura $item): string
+    {
+        if (! $item->relationLoaded('petacoItems')) {
+            return self::version($item);
+        }
+
+        return self::huella($item, $item->petacoItems->sortBy('id')->values());
+    }
+
+    private static function huella(ProductoXFactura $item, \Illuminate\Support\Collection $bebidas): string
+    {
+        $bebidas = $bebidas->map(fn ($b) => [(int) $b->id, (int) $b->producto_id, (int) $b->cantidad])->values()->all();
 
         return substr(hash('sha256', json_encode([(int) $item->id, bcadd((string) $item->getRawOriginal('cantidad'), '0', 2), $bebidas])), 0, 20);
     }

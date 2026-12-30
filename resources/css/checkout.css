@@ -1,0 +1,30 @@
+/*
+ * Cobro de mesa (checkout/index.blade.php, sin el layout admin).
+ * Mismo tema que app.css, con la escala de radios propia que tenía su
+ * configuración del CDN de Tailwind (más redondeada que el resto).
+ */
+@import 'tailwindcss' source(none); /* solo las fuentes de abajo, no todo el proyecto */
+@import './tema.css';
+@import './fuentes.css'; /* Inter e iconos servidos localmente (antes Google Fonts) */
+
+@plugin '@tailwindcss/forms';
+
+@source '../views/checkout/**/*.blade.php';
+@source '../js/pos-printer.js';
+@source '../js/cobros-pendientes.js';
+@source '../js/dialogo.js';
+
+@theme {
+    --radius: 0.5rem;
+    --radius-lg: 0.75rem;
+    --radius-xl: 1rem;
+    --radius-2xl: 1.5rem;
+    --radius-3xl: 2rem;
+}
+
+/* Esta pantalla cargaba solo Tailwind v3 (CDN): space-* sin el margen final que añade v4
+   (tema.css ya reproduce el margen inicial de v3). */
+@layer utilities {
+    :where([class*='space-y-'] > :not(:last-child)) { margin-block-end: 0; }
+    :where([class*='space-x-'] > :not(:last-child)) { margin-inline-end: 0; }
+}

@@ -40,16 +40,9 @@ class AppServiceProvider extends ServiceProvider
         $this->registrarAutorizacion();
         $this->registrarLimitesDeIntentos();
 
-        // Auto-run schema modification to add es_admin to mesas table without migration files
-        try {
-            if (\Illuminate\Support\Facades\Schema::hasTable('mesas') && !\Illuminate\Support\Facades\Schema::hasColumn('mesas', 'es_admin')) {
-                \Illuminate\Support\Facades\Schema::table('mesas', function ($table) {
-                    $table->boolean('es_admin')->default(false);
-                });
-            }
-        } catch (\Exception $e) {
-            \Illuminate\Support\Facades\Log::warning("Error adding es_admin column to mesas: " . $e->getMessage());
-        }
+        // La columna mesas.es_admin la crea la migración 2026_07_28_064040_add_admin_fields_to_mesas_table
+        // (antes se comprobaba y modificaba el esquema en cada arranque: dos consultas a
+        // information_schema por petición y un ALTER TABLE implícito fuera de las migraciones).
 
         // Obligar a usar HTTPS en producción
         if (config('app.env') === 'production') {

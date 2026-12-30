@@ -60,7 +60,13 @@ class InformacionFinancieraTest extends TestCase
         foreach (['cocina', 'mesero'] as $rol) {
             $this->actingAs($this->usuario($rol))->get('/admin/dashboard')->assertOk()->assertSee('45,600');
         }
-        $this->actingAs($this->cocina())->get("/admin/mesas/{$mesa->id}/checkout")->assertOk()->assertSee('45');
+        // El cobro muestra en su elemento de total el valor calculado con las líneas del pedido
+        // ($10.000 en facturaPos), no el monto_total guardado (45.600). Se comprueba el elemento
+        // y no solo el texto, porque $10.000 también es el precio de la línea.
+        // Fase 06: antes se buscaba '45', que solo aparecía en un color de la configuración del
+        // CDN de Tailwind (#46453f), no en el total.
+        $html = $this->actingAs($this->cocina())->get("/admin/mesas/{$mesa->id}/checkout")->assertOk()->getContent();
+        $this->assertMatchesRegularExpression('/id="total-to-pay-el"[^>]*>\s*\$10\.000\s*</', $html);
     }
 
     public function test_caja_de_cocina_no_muestra_arqueo_ni_monto_inicial(): void

@@ -15,6 +15,8 @@ use App\Support\Consecutivos;
 use App\Support\Dinero;
 use App\Support\Idempotencia;
 use App\Support\Notificar;
+use App\Support\Roles;
+use App\Support\Ventas\EliminarFactura;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -228,7 +230,7 @@ class AlquilerController extends Controller
      */
     public function update(Request $request, $id = null)
     {
-        if ($request->user()?->rol?->name === 'cocina') {
+        if ($request->user()?->rol?->name === Roles::COCINA) {
             abort(403, 'Acción no autorizada.');
         }
 
@@ -344,6 +346,22 @@ class AlquilerController extends Controller
     }
 
     // ---- Consulta y documentos ----------------------------------------------
+
+    /** Listado JSON paginado de alquileres (API). */
+    public function index()
+    {
+        $facturas = Factura::where('tipo', 'evento')->with(['productos', 'metodosPago'])->orderBy('fecha', 'desc')->paginate(20);
+
+        return response()->json($facturas);
+    }
+
+    /** Eliminación por API: solo facturas de alquiler; ítems uno a uno para devolver inventario. */
+    public function destroy($id)
+    {
+        $deleted = EliminarFactura::ejecutar($id, 'evento');
+
+        return response()->json(['deleted' => $deleted], $deleted ? 200 : 404);
+    }
 
     /** Detalle JSON de un alquiler (API): datos, ítems, pagos y estado. */
     public function show($id)
